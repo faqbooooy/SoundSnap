@@ -8,7 +8,7 @@ SoundSnap is a lightweight Windows utility for switching between speakers, headp
 
 ## Download
 
-Download **SoundSnap.exe** from the [latest release](https://github.com/faqbooooy/SoundSnap/releases/latest) and run it. The app is built for Windows x64 and requires no installer. If you don't see the icon, check the hidden icons in the Windows system tray.
+Download **SoundSnap.exe** from the [latest release](https://github.com/faqbooooy/SoundSnap/releases/latest) and run it. The app is built for Windows x64 and requires no installer. Each release also includes `SHA256SUMS.txt`; the executable is unsigned. If you don't see the icon, check the hidden icons in the Windows system tray.
 
 ## Controls
 
@@ -16,9 +16,12 @@ Download **SoundSnap.exe** from the [latest release](https://github.com/faqboooo
 | --- | --- |
 | Left-click the tray icon | Switch to the next output in your quick-switch list |
 | `Ctrl + Alt + F9` | Switch outputs with the default shortcut. You can change it in Settings |
-| Hover over the tray icon and scroll | Show the volume indicator and adjust the level |
+| Hover over the tray icon | Show the current output |
+| Scroll while hovering | Show the volume ring and adjust the level |
 | Middle-click the tray icon | Mute or unmute the current output |
 | Right-click → **Open** | Open the device and volume panel |
+
+After switching outputs or changing the volume, the tray notification stays visible for about 1.5 seconds even if the pointer leaves the icon.
 
 The main panel shows the active output and the next one in the cycle. Open **All devices** to select any connected output manually, or use **Edit list** to choose which devices the tray click and shortcut cycle through. Changes are saved immediately.
 
