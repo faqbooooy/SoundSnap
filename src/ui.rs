@@ -17,8 +17,9 @@ pub const TOAST_WIDTH: i32 = 304;
 pub const TOAST_HEIGHT: i32 = 68;
 pub const MENU_WIDTH: i32 = 157;
 pub const MENU_HEIGHT: i32 = 142;
-pub const TRAY_VOLUME_WIDTH: i32 = 96;
-pub const TRAY_VOLUME_HEIGHT: i32 = 6;
+pub const TRAY_VOLUME_WIDTH: i32 = 48;
+pub const TRAY_VOLUME_HEIGHT: i32 = 48;
+pub const TRAY_DEVICE_HEIGHT: i32 = 38;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Action {
@@ -486,13 +487,30 @@ pub fn toast(g: &Painter,p: &Palette,title: &str, text: &str) {
     g.text(text,rect(59.,30.,w-72.,22.),13.,true,0,p.ink);
 }
 
+pub fn tray_device_width(name: &str) -> i32 {
+    (name.chars().count() as i32 * 7 + 58).clamp(152, 420)
+}
+
+pub fn tray_device(g: &Painter, p: &Palette, name: &str, width: f32) {
+    g.use_panel_typography();
+    let h = TRAY_DEVICE_HEIGHT as f32;
+    g.rounded(rect(0.5, 0.5, width - 1., h - 1.), 12., p.surface, Some(p.border));
+    OutputIcon::from_name(name).draw(g, 12., (h - 24. * 0.8) / 2., 0.8, p.ink);
+    g.text(name, rect(38., 0., width - 50., h), 12.5, true, 0, p.ink);
+}
+
 pub fn tray_volume(g: &Painter, p: &Palette, volume: Volume) {
-    let track = rect(1., 1., TRAY_VOLUME_WIDTH as f32 - 2., TRAY_VOLUME_HEIGHT as f32 - 2.);
-    let track_color = 0xA0000000 | (p.volume_track & 0x00FFFFFF);
-    g.rounded(track, track.Height / 2., track_color, None);
-    let fill = track.Width * volume.level as f32 / 100.;
-    if fill > 0. {
-        let accent = if volume.muted { p.secondary_ink } else { p.accent };
-        g.rounded(rect(track.X, track.Y, fill, track.Height), fill.min(track.Height) / 2., accent, None);
+    let w = TRAY_VOLUME_WIDTH as f32;
+    let h = TRAY_VOLUME_HEIGHT as f32;
+    let muted = volume.muted;
+    let accent = if muted { p.secondary_ink } else { p.accent };
+    let ring = rect(7., 7., w - 14., h - 14.);
+    g.arc(ring, 0., 359.9, 2.5, p.volume_track);
+    if volume.level > 0 {
+        g.arc(ring, -90., (volume.level as f32 * 3.6).min(359.9), 2.5, accent);
     }
+    // DrawString centers the line box rather than the digit ink, which sits a few
+    // pixels above; nudge it so Press Start 2P digits are optically centered.
+    g.pixel_text(&format!("{}", volume.level), rect(ring.X + 1.1, ring.Y + 1.9, ring.Width, ring.Height),
+        9.5, 1, if muted { p.secondary_ink } else { p.ink });
 }

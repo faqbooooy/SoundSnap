@@ -1,7 +1,7 @@
 use alloc::boxed::Box;
 use core::{ffi::c_void, mem::zeroed, ptr::{null, null_mut}};
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, HANDLE, HWND, LPARAM, LRESULT, WAIT_OBJECT_0, WPARAM},
+    Foundation::{CloseHandle, HANDLE, HWND, LPARAM, LRESULT, POINT, WAIT_OBJECT_0, WPARAM},
     System::{LibraryLoader::GetModuleHandleW, Threading::{CreateEventW, CreateThread, SetEvent, WaitForSingleObject, INFINITE}},
     UI::WindowsAndMessaging::*,
 };
@@ -61,6 +61,10 @@ unsafe extern "system" fn run(args: *mut c_void) -> u32 {
     0
 }
 
+fn packed_point(point: POINT) -> isize {
+    ((point.x as u32 & 0xffff) | ((point.y as u32 & 0xffff) << 16)) as isize
+}
+
 unsafe extern "system" fn on_mouse(code: i32, message: WPARAM, data: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
         match message as u32 {
@@ -71,10 +75,11 @@ unsafe extern "system" fn on_mouse(code: i32, message: WPARAM, data: LPARAM) -> 
             WM_MOUSEWHEEL | WM_MBUTTONDOWN => {
                 let input = &*(data as *const MSLLHOOKSTRUCT);
                 if tray_icon_at(HOST, input.pt).is_some() {
+                    let point = packed_point(input.pt);
                     if message as u32 == WM_MOUSEWHEEL {
                         let delta = (input.mouseData >> 16) as i16;
-                        if PostMessageW(HOST, TRAY_WHEEL, delta as isize as usize, 0) != 0 { return 1; }
-                    } else if PostMessageW(HOST, TRAY_MUTE, 0, 0) != 0 {
+                        if PostMessageW(HOST, TRAY_WHEEL, delta as isize as usize, point) != 0 { return 1; }
+                    } else if PostMessageW(HOST, TRAY_MUTE, 0, point) != 0 {
                         MIDDLE_CAPTURED = true;
                         return 1;
                     }

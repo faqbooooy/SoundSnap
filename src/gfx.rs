@@ -27,6 +27,35 @@ struct FontPair {
 static mut FONTS: [Option<FontPair>; 2] = [None, None];
 static mut BRAND_IMAGE: Option<BrandImage> = None;
 
+#[derive(Clone, Copy)]
+struct EmbeddedFont {
+    collection: *mut GpFontCollection,
+    family: *mut GpFontFamily,
+}
+static mut PIXEL_FONT: Option<EmbeddedFont> = None;
+
+unsafe fn pixel_family() -> *mut GpFontFamily {
+    if let Some(font) = PIXEL_FONT { return font.family; }
+    let mut collection = null_mut();
+    if GdipNewPrivateFontCollection(&mut collection) != 0 { return null_mut(); }
+    const DATA: &[u8] = include_bytes!("fonts/PressStart2P-Regular.ttf");
+    let mut count = 0;
+    if GdipPrivateAddMemoryFont(collection, DATA.as_ptr().cast(), DATA.len() as i32) != 0
+        || GdipGetFontCollectionFamilyCount(collection, &mut count) != 0 || count < 1 {
+        GdipDeletePrivateFontCollection(&mut collection);
+        return null_mut();
+    }
+    let mut family = null_mut();
+    let mut found = 0;
+    if GdipGetFontCollectionFamilyList(collection, 1, &mut family, &mut found) != 0
+        || found < 1 || family.is_null() {
+        GdipDeletePrivateFontCollection(&mut collection);
+        return null_mut();
+    }
+    PIXEL_FONT = Some(EmbeddedFont { collection, family });
+    family
+}
+
 struct BrandImage {
     image: *mut GpImage,
     stream: *mut c_void,
@@ -111,6 +140,12 @@ impl Drop for GraphicsSession {
                 if !pair.semibold.is_null() { GdipDeleteFontFamily(pair.semibold); }
             }
             BRAND_IMAGE = None;
+            let pixel = PIXEL_FONT;
+            PIXEL_FONT = None;
+            if let Some(font) = pixel {
+                let mut collection = font.collection;
+                GdipDeletePrivateFontCollection(&mut collection);
+            }
             GdiplusShutdown(self.0);
         }
     }
@@ -305,6 +340,12 @@ impl Painter {
         unsafe { GdipAddPathLine2(path.0, points.as_ptr(), points.len() as i32); }
         self.paint_path(&path, width, color);
     }
+    pub fn arc(&self, r: RectF, start: f32, sweep: f32, width: f32, color: Color) {
+        if r.Width <= 0. || r.Height <= 0. || sweep == 0. { return; }
+        let path = Path::new();
+        unsafe { GdipAddPathArc(path.0, r.X, r.Y, r.Width, r.Height, start, sweep); }
+        self.paint_path(&path, width, color);
+    }
     pub fn speaker(&self, x: f32, y: f32, scale: f32, color: Color, muted: bool, filled: bool) {
         let p = |u, v| point(x + u * scale, y + v * scale);
         let body = Path::new();
@@ -354,6 +395,31 @@ impl Painter {
     pub fn text(&self, text: &str, r: RectF, size: f32, bold: bool, align: i32, color: Color) {
         self.draw_text(text, r, size, bold, align, color, false);
     }
+    pub fn pixel_text(&self, text: &str, r: RectF, size: f32, align: i32, color: Color) {
+        let family = unsafe { pixel_family() };
+        if family.is_null() { self.text(text, r, size, false, align, color); return; }
+        let s = wide(text);
+        let mut font = null_mut();
+        let mut format = null_mut();
+        unsafe {
+            if GdipCreateFont(family, size, 0, UnitPixel, &mut font) != 0 {
+                self.text(text, r, size, false, align, color);
+                return;
+            }
+            if GdipCreateStringFormat(StringFormatFlagsNoWrap, 0, &mut format) == 0 {
+                GdipSetStringFormatAlign(format, align);
+                GdipSetStringFormatLineAlign(format, StringAlignmentCenter);
+                GdipSetStringFormatTrimming(format, StringTrimmingEllipsisCharacter);
+            }
+            let mut brush = null_mut();
+            if GdipCreateSolidFill(color, &mut brush) == 0 {
+                GdipDrawString(self.graphics, s.as_ptr(), s.len() as i32 - 1, font, &r, format, brush.cast());
+                GdipDeleteBrush(brush.cast());
+            }
+            GdipDeleteFont(font);
+            if !format.is_null() { GdipDeleteStringFormat(format); }
+        }
+    }
     pub fn wrapped_text(&self, text: &str, r: RectF, size: f32, color: Color) {
         self.draw_text(text, r, size, false, StringAlignmentNear, color, true);
     }
@@ -379,6 +445,8 @@ impl Painter {
         }
     }
 }
+pub fn pixel_font_ready() -> bool { unsafe { !pixel_family().is_null() } }
+
 pub fn tray_icon(dark: bool, muted: bool, size: i32) -> HICON {
     let Some(mut surface) = Surface::new(size, size) else { return null_mut() };
     surface.draw(size as f32 / 32., |g| {

@@ -54,6 +54,8 @@ const EDIT_ANIMATION_TIMER: usize = 5;
 const SLIDER_TIMER: usize = 7;
 const SLIDER_INTERVAL_MS: u32 = 16;
 const MOTION_TIMER: usize = 8;
+const VOLUME_HOLD_MS: u64 = 1500;
+const TRAY_FALLBACK_SIZE: i32 = 48;
 const EDIT_WIGGLE: [f32; 13] = [0.,1.4,2.3,1.1,-1.2,-2.1,-0.8,0.9,1.35,0.55,-0.55,-0.5,0.];
 const SHORTCUT_HINT: &str = "Нажмите на сочетание, чтобы изменить его";
 const THEME_HINT: &str = "Применяется сразу";
@@ -105,6 +107,7 @@ fn core_check() -> i32 {
 
 fn render_check() -> i32 {
     let Some(_session) = GraphicsSession::new() else { return 5 };
+    if !gfx::pixel_font_ready() { return 7; }
     let mut form = SettingsView { shortcut: Shortcut { key: 0x78, mods: 3 }, startup: false,
         capture: false, feedback: SHORTCUT_HINT, theme_hint: THEME_HINT, language_error: false };
     let devices = [Device { id: "sample".into(), name: tr("Динамики (Realtek(R) Audio)").into(), selected: true },
@@ -118,8 +121,10 @@ fn render_check() -> i32 {
         let Some(mut panel) = Surface::new(ui::PANEL_WIDTH, model.height()) else { return 5 };
         let Some(mut settings) = Surface::new(ui::PANEL_WIDTH, ui::SETTINGS_HEIGHT) else { return 5 };
         let Some(mut toast) = Surface::new(ui::TOAST_WIDTH,ui::TOAST_HEIGHT) else { return 5 };
+        let Some(mut tray) = Surface::new(ui::TRAY_VOLUME_WIDTH,ui::TRAY_VOLUME_HEIGHT) else { return 5 };
         if !panel.draw(1., |g| ui::panel(g, palette, model, None, None))
             || !settings.draw(1., |g| ui::settings(g, palette, &form, Mode::System, None, None))
+            || !tray.draw(1., |g| ui::tray_volume(g, palette, Volume { level: 72, muted: false }))
             || !toast.draw(1., |g| ui::toast(g, palette, tr("Звук переключён"), tr("Динамики"))) {
             return 5;
         }
@@ -176,6 +181,14 @@ unsafe fn run_single_instance(demo: bool) -> i32 {
     status
 }
 
+unsafe fn tray_rect(host: HWND) -> Option<RECT> {
+    let icon = NOTIFYICONIDENTIFIER {
+        cbSize: size_of::<NOTIFYICONIDENTIFIER>() as u32, hWnd: host, uID: 1, guidItem: zeroed(),
+    };
+    let mut bounds: RECT = zeroed();
+    (Shell_NotifyIconGetRect(&icon, &mut bounds) == 0
+        && bounds.right > bounds.left && bounds.bottom > bounds.top).then_some(bounds)
+}
 unsafe fn tray_icon_at(host: HWND, point: POINT) -> Option<RECT> {
     let window = WindowFromPoint(point);
     if window.is_null() { return None; }
@@ -185,15 +198,15 @@ unsafe fn tray_icon_at(host: HWND, point: POINT) -> Option<RECT> {
     GetWindowThreadProcessId(GetShellWindow(), &mut shell_process);
     if process == 0 || process != shell_process { return None; }
 
-    let icon = NOTIFYICONIDENTIFIER {
-        cbSize: size_of::<NOTIFYICONIDENTIFIER>() as u32, hWnd: host, uID: 1, guidItem: zeroed(),
-    };
-    let mut bounds: RECT = zeroed();
-    (Shell_NotifyIconGetRect(&icon, &mut bounds) == 0 && point_in_rect(point, bounds)).then_some(bounds)
+    let bounds = tray_rect(host)?;
+    point_in_rect(point, bounds).then_some(bounds)
 }
 
 fn point_in_rect(point: POINT, bounds: RECT) -> bool {
     point.x >= bounds.left && point.x < bounds.right && point.y >= bounds.top && point.y < bounds.bottom
+}
+fn same_rect(left: RECT, right: RECT) -> bool {
+    left.left == right.left && left.top == right.top && left.right == right.right && left.bottom == right.bottom
 }
 unsafe fn make_window(instance: HINSTANCE, ex_style: u32, title: &str) -> HWND {
     let hwnd = CreateWindowExW(ex_style, wide(CLASS).as_ptr(), wide(title).as_ptr(), WS_POPUP,
@@ -357,15 +370,16 @@ fn demo_devices() -> Vec<DemoDevice> {
 
 struct App {
     instance: HINSTANCE, host: HWND, taskbar_message: u32,
-    icon: HICON, tray_exists: bool, dark: bool, taskbar_dark: bool, tray_muted: bool,
+    icon: HICON, tray_exists: bool, tray_version4: bool, dark: bool, taskbar_dark: bool, tray_muted: bool,
     settings: Settings, hotkey_id: i32, hotkey: Option<Shortcut>,
     profiles: ProfileState,
     audio: Audio, devices: Vec<Device>, device_error: bool, volume: Option<Volume>,
     demo_devices: Vec<DemoDevice>,
     editing_devices: bool, other_expanded: bool, excluded: Vec<bool>,
     edit_frame: usize, wheel_remainder: i32,
-    window: Layer, toast: Layer, hint: Layer, notice: Option<Notice>, kind: WindowKind,
+    window: Layer, toast: Layer, hint: Layer, notice: Option<Notice>, notice_since: u64, kind: WindowKind,
     volume_popup: Layer, volume_anchor: Option<RECT>,
+    volume_scrolled: bool, hover_device: Option<String>, volume_hold_until: u64,
     motion_enabled: bool, motion_timer: bool,
     form: Option<SettingsView>, hover: Option<Action>, focus: Option<Action>, pressed: Option<Action>,
     slider_update: Option<(Action, i32)>,
@@ -379,15 +393,16 @@ impl App {
         locale::apply(settings.language);
         Self {
             instance, host, taskbar_message: unsafe { RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()) },
-            icon: null_mut(), tray_exists: false, dark: settings::dark(settings.theme), taskbar_dark: settings::taskbar_dark(),
+            icon: null_mut(), tray_exists: false, tray_version4: false, dark: settings::dark(settings.theme), taskbar_dark: settings::taskbar_dark(),
             tray_muted: false, volume_popup: Layer::new(), volume_anchor: None,
+            volume_scrolled: false, hover_device: None, volume_hold_until: 0,
             motion_enabled: motion::allowed(), motion_timer: false,
             settings, hotkey_id: 0, hotkey: None, profiles: ProfileState::new(), audio: Audio::default(), devices: Vec::new(),
             demo_devices: Vec::new(),
             editing_devices: false, other_expanded: false, excluded: Vec::new(),
             edit_frame: 0, wheel_remainder: 0,
             device_error: false, volume: None, window: Layer::new(), toast: Layer::new(), hint: Layer::new(),
-            notice: None, kind: WindowKind::Hidden, form: None, hover: None, focus: None, pressed: None,
+            notice: None, notice_since: 0, kind: WindowKind::Hidden, form: None, hover: None, focus: None, pressed: None,
             slider_update: None,
             width: 0, height: 0, scale: 1., rows: 4, start: 0, area: unsafe { zeroed() },
             position: POINT {x:0,y:0}, anchor: POINT {x:0,y:0}, tracking_mouse: false,
@@ -415,6 +430,14 @@ impl App {
             if new_icon != self.icon && !self.icon.is_null() { DestroyIcon(self.icon); }
             self.icon = new_icon;
             self.tray_exists = true;
+            if operation == NIM_ADD {
+                let mut version: NOTIFYICONDATAW = zeroed();
+                version.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
+                version.hWnd = self.host;
+                version.uID = 1;
+                version.Anonymous.uVersion = 4;
+                self.tray_version4 = Shell_NotifyIconW(NIM_SETVERSION, &version) != 0;
+            }
             SetPropW(self.host, wide(TRAY_READY).as_ptr(), 1usize as _);
             true
         }
@@ -514,7 +537,7 @@ impl App {
             if self.kind != WindowKind::Hidden { self.begin_page_motion(); }
             self.draw_window();
             self.draw_toast();
-            self.draw_volume_popup();
+            let _ = self.draw_volume_popup();
             self.hide_hint();
         }
     }
@@ -556,9 +579,9 @@ impl App {
                 self.update_tray(NIM_ADD, true);
             }
         }
-        self.draw_volume_popup();
+        let _ = self.draw_volume_popup();
     }
-    fn switch_next(&mut self) {
+    fn switch_next(&mut self, from_tray: bool, anchor: Option<RECT>) {
         if self.kind == WindowKind::Settings || (self.kind == WindowKind::Profiles && (self.profiles.typing || self.profiles.capturing)) {
             return;
         }
@@ -567,7 +590,7 @@ impl App {
                 devices.retain(|device| !settings::device_hidden(&device.id));
                 let index = devices.iter().position(|d| d.selected).map_or(0, |i| i + 1);
                 if let Some(device) = devices.get(index).or_else(|| devices.first()).filter(|d| !d.selected) {
-                    self.select_device(device);
+                    self.select_device(device, from_tray, anchor);
                 } else {
                     self.notify(tr("Переключение недоступно"),
                         if devices.is_empty() { tr("Нет основных устройств") } else { tr("Доступно одно основное устройство") });
@@ -576,7 +599,7 @@ impl App {
             Err(_) => self.notify(tr("Не удалось переключить звук"), tr("Попробуйте выбрать выход вручную")),
         }
     }
-    fn select_device(&mut self, device: &Device) {
+    fn select_device(&mut self, device: &Device, from_tray: bool, anchor: Option<RECT>) {
         if self.demo_devices.iter().any(|demo| demo.device.id == device.id) {
             self.notify(tr("Демонстрационное устройство"), tr("Выход звука не изменился"));
             return;
@@ -584,8 +607,12 @@ impl App {
         match self.audio.select(&device.id) {
             Ok(true) => {
                 self.deactivate_profile();
+                if !from_tray { self.hide_volume_popup(); }
+                let tray_switch = from_tray && self.show_tray_switch(anchor, &device.name);
                 self.refresh_volume();
-                self.notify(tr("Звук переключён"), &device.name);
+                if !tray_switch || !self.volume_popup.shown {
+                    self.notify(tr("Звук переключён"), &device.name);
+                }
                 if self.kind == WindowKind::Popup {
                     for row in &mut self.devices { row.selected = row.id.eq_ignore_ascii_case(&device.id); }
                     self.draw_window();
@@ -631,22 +658,21 @@ impl App {
         self.refresh_volume();
         self.draw_window();
     }
-    fn tray_wheel(&mut self, delta: i32) {
+    fn tray_wheel(&mut self, delta: i32, anchor: Option<RECT>) {
         self.wheel_remainder += delta;
         let steps = self.wheel_remainder / WHEEL_DELTA as i32;
         self.wheel_remainder %= WHEEL_DELTA as i32;
-        if steps == 0 { return; }
-        if let Ok(volume) = self.audio.volume() {
-            let level = self.limit_profile_volume((volume.level + steps * 2).clamp(0, 100));
-            if level != volume.level { let _ = self.audio.set_volume(level); }
-            self.refresh_after_tray_audio();
+        if steps != 0 {
+            if let Ok(volume) = self.audio.volume() {
+                let level = self.limit_profile_volume((volume.level + steps * 2).clamp(0, 100));
+                if level != volume.level { let _ = self.audio.set_volume(level); }
+            }
         }
-        self.show_volume_popup();
+        self.show_volume_popup(anchor);
     }
-    fn tray_mute(&mut self) {
+    fn tray_mute(&mut self, anchor: Option<RECT>) {
         let _ = self.audio.toggle_mute();
-        self.refresh_after_tray_audio();
-        self.show_volume_popup();
+        self.show_volume_popup(anchor);
     }
     fn refresh_after_tray_audio(&mut self) {
         self.refresh_volume();
@@ -654,46 +680,135 @@ impl App {
             self.draw_window();
         }
     }
-    fn show_volume_popup(&mut self) {
-        if self.volume_anchor.is_some() || self.kind == WindowKind::Menu { return; }
-        let Some(bounds) = (unsafe { tray_icon_at(self.host, cursor()) }) else { return };
-        self.volume_anchor = Some(bounds);
-        self.refresh_volume();
-        unsafe { SetTimer(self.host, VOLUME_HOVER_TIMER, 125, None); }
+    fn current_device_name(&mut self) -> String {
+        self.audio.devices().ok()
+            .and_then(|devices| devices.into_iter().find(|device| device.selected))
+            .map_or_else(|| tr("Устройство вывода").into(), |device| device.name)
     }
-    fn hide_volume_popup(&mut self) {
-        if self.volume_anchor.take().is_some() {
-            unsafe { KillTimer(self.host, VOLUME_HOVER_TIMER); }
-            self.volume_popup.dismiss(self.motion_enabled,1);
-            self.wake_motion();
+    fn tray_event_rect(&self, wp: WPARAM) -> Option<RECT> {
+        let bounds = unsafe { tray_rect(self.host) };
+        if self.tray_version4 {
+            let point = point_from_wparam(wp);
+            Some(bounds.unwrap_or(RECT {
+                left: point.x, top: point.y,
+                right: point.x + TRAY_FALLBACK_SIZE, bottom: point.y + TRAY_FALLBACK_SIZE,
+            }))
+        } else {
+            bounds
         }
     }
-    fn draw_volume_popup(&mut self) {
-        let Some(bounds) = self.volume_anchor else { return };
-        let Some(volume) = self.volume else {
-            self.volume_popup.hide();
+    fn current_tray_rect(&self) -> Option<RECT> { unsafe { tray_icon_at(self.host, cursor()) } }
+    fn tray_anchor_from_point(&self, point: POINT) -> Option<RECT> {
+        unsafe { tray_rect(self.host) }.or_else(|| Some(RECT {
+            left: point.x, top: point.y,
+            right: point.x + TRAY_FALLBACK_SIZE, bottom: point.y + TRAY_FALLBACK_SIZE,
+        }))
+    }
+    fn arm_volume_timer(&mut self) {
+        unsafe { SetTimer(self.host, VOLUME_HOVER_TIMER, 125, None); }
+    }
+    fn clear_volume_anchor(&mut self) {
+        self.volume_anchor = None;
+        self.volume_hold_until = 0;
+        self.volume_scrolled = false;
+        self.hover_device = None;
+        unsafe { KillTimer(self.host, VOLUME_HOVER_TIMER); }
+    }
+    fn tray_hover(&mut self, anchor: Option<RECT>) {
+        if self.kind == WindowKind::Menu { return; }
+        let visible = self.volume_anchor.is_some() && self.volume_popup.shown
+            && !self.volume_popup.transition.as_ref().is_some_and(motion::Transition::closing);
+        if visible {
+            if let Some(bounds) = anchor {
+                if !self.volume_anchor.is_some_and(|current| same_rect(current, bounds)) {
+                    self.volume_anchor = Some(bounds);
+                    self.volume_hold_until = 0;
+                    self.volume_scrolled = false;
+                    self.hover_device = Some(self.current_device_name());
+                    if self.draw_volume_popup() { self.arm_volume_timer(); }
+                }
+            }
             return;
+        }
+        let Some(bounds) = anchor.or_else(|| self.current_tray_rect()).or(self.volume_anchor) else { return; };
+        self.volume_anchor = Some(bounds);
+        self.volume_hold_until = 0;
+        self.volume_scrolled = false;
+        self.hover_device = Some(self.current_device_name());
+        if self.draw_volume_popup() { self.arm_volume_timer(); }
+    }
+    fn show_tray_switch(&mut self, anchor: Option<RECT>, name: &str) -> bool {
+        if self.kind == WindowKind::Menu { return false; }
+        let Some(bounds) = anchor.or_else(|| self.current_tray_rect()).or(self.volume_anchor) else { return false; };
+        self.volume_anchor = Some(bounds);
+        self.volume_scrolled = false;
+        self.hover_device = Some(name.into());
+        self.volume_hold_until = motion::now().saturating_add(VOLUME_HOLD_MS);
+        self.arm_volume_timer();
+        self.draw_volume_popup()
+    }
+    fn show_volume_popup(&mut self, anchor: Option<RECT>) {
+        self.volume_scrolled = true;
+        let bounds = anchor.or_else(|| self.current_tray_rect()).or(self.volume_anchor);
+        if let Some(bounds) = bounds {
+            self.volume_anchor = Some(bounds);
+            self.volume_hold_until = motion::now().saturating_add(VOLUME_HOLD_MS);
+            self.arm_volume_timer();
+        }
+        self.refresh_after_tray_audio();
+    }
+    fn hide_volume_popup(&mut self) {
+        if self.volume_anchor.is_some() || self.volume_popup.shown {
+            self.clear_volume_anchor();
+            self.volume_popup.dismiss(self.motion_enabled,1);
+            self.wake_motion();
+        } else {
+            self.volume_hold_until = 0;
+        }
+    }
+    fn draw_volume_popup(&mut self) -> bool {
+        let Some(bounds) = self.volume_anchor else { return false; };
+        let palette = self.palette();
+        let (width, height) = if self.volume_scrolled {
+            (ui::TRAY_VOLUME_WIDTH, ui::TRAY_VOLUME_HEIGHT)
+        } else {
+            (ui::tray_device_width(self.hover_device.as_deref().unwrap_or("")), ui::TRAY_DEVICE_HEIGHT)
         };
         let center = POINT { x: (bounds.left + bounds.right) / 2, y: (bounds.top + bounds.bottom) / 2 };
         let (work, scale) = screen(center);
-        let width = ceil_pixels(ui::TRAY_VOLUME_WIDTH as f32 * scale);
-        let height = ceil_pixels(ui::TRAY_VOLUME_HEIGHT as f32 * scale);
+        let w = ceil_pixels(width as f32 * scale);
+        let h = ceil_pixels(height as f32 * scale);
         let gap = ceil_pixels(8. * scale);
         let y = if center.y < (work.top + work.bottom) / 2 { bounds.bottom + gap }
-            else { bounds.top - height - gap };
+            else { bounds.top - h - gap };
         let position = POINT {
-            x: (center.x - width / 2).clamp(work.left, (work.right - width).max(work.left)),
-            y: y.clamp(work.top, (work.bottom - height).max(work.top)),
+            x: (center.x - w / 2).clamp(work.left, (work.right - w).max(work.left)),
+            y: y.clamp(work.top, (work.bottom - h).max(work.top)),
         };
-        let palette = self.palette();
         self.volume_popup.prepare_passive(self.motion_enabled,1);
-        if self.volume_popup.ensure(self.instance, true, tr("SoundSnap — громкость"))
-            && self.volume_popup.paint(position, ui::TRAY_VOLUME_WIDTH, ui::TRAY_VOLUME_HEIGHT, scale,
-                |g| ui::tray_volume(g, palette, volume)) {
+        let painted = if self.volume_scrolled {
+            let Some(volume) = self.volume else {
+                self.volume_popup.hide();
+                self.clear_volume_anchor();
+                return false;
+            };
+            self.volume_popup.ensure(self.instance, true, tr("SoundSnap — громкость"))
+                && self.volume_popup.paint(position, width, height, scale,
+                    |g| ui::tray_volume(g, palette, volume))
+        } else {
+            let name = self.hover_device.as_deref().unwrap_or("");
+            self.volume_popup.ensure(self.instance, true, tr("Устройство вывода"))
+                && self.volume_popup.paint(position, width, height, scale,
+                    |g| ui::tray_device(g, palette, name, width as f32))
+        };
+        if painted {
             self.volume_popup.reveal(true);
             self.wake_motion();
+            true
         } else {
             self.volume_popup.hide();
+            self.clear_volume_anchor();
+            false
         }
     }
     fn refresh_device_page(&mut self, focus: Action) {
@@ -855,6 +970,7 @@ impl App {
 
     fn notify(&mut self, title: &str, text: &str) {
         self.notice = Some(Notice {title: title.to_uppercase(), text: text.into(), monitor: cursor()});
+        self.notice_since = motion::now();
         self.draw_toast();
         unsafe { SetTimer(self.host, TOAST_TIMER, 1500, None); }
     }
@@ -945,7 +1061,7 @@ impl App {
                 }
             }
             Action::Device(index) | Action::QuickDevice(index) => {
-                if let Some(device) = self.devices.get(index).filter(|row| !row.selected).cloned() { self.select_device(&device); }
+                if let Some(device) = self.devices.get(index).filter(|row| !row.selected).cloned() { self.select_device(&device, false, None); }
             }
             Action::EditDevices => self.toggle_device_editor(),
             Action::OtherDevices => {
@@ -1151,19 +1267,50 @@ impl App {
     fn message(&mut self, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         if hwnd == self.host {
             match msg {
-                TRAY_MESSAGE => match lp as u32 & 0xffff {
-                    WM_MOUSEMOVE => self.show_volume_popup(),
-                    WM_LBUTTONUP | NIN_KEYSELECT => self.switch_next(),
-                    WM_MBUTTONUP => self.tray_mute(),
-                    WM_RBUTTONUP | WM_CONTEXTMENU if self.kind == WindowKind::Settings => unsafe {
-                        SetForegroundWindow(self.window.hwnd);
-                    },
-                    WM_RBUTTONUP | WM_CONTEXTMENU => self.show(WindowKind::Menu,cursor()),
-                    _ => (),
-                },
-                TRAY_WHEEL => self.tray_wheel(wp as isize as i32),
-                TRAY_MUTE => self.tray_mute(),
-                WM_HOTKEY if self.hotkey_id != 0 && wp as i32 == self.hotkey_id => self.switch_next(),
+                TRAY_MESSAGE => {
+                    let event = lp as u32 & 0xffff;
+                    let left_click = if self.tray_version4 {
+                        event == NIN_SELECT || event == NIN_KEYSELECT
+                    } else {
+                        event == WM_LBUTTONUP || event == NIN_KEYSELECT
+                    };
+                    let right_click = if self.tray_version4 {
+                        event == WM_CONTEXTMENU
+                    } else {
+                        event == WM_RBUTTONUP
+                    };
+                    match event {
+                        WM_MOUSEMOVE => {
+                            let anchor = self.tray_event_rect(wp)
+                                .filter(|bounds| point_in_rect(cursor(), *bounds));
+                            self.tray_hover(anchor);
+                        }
+                        _ if left_click => {
+                            let anchor = self.tray_event_rect(wp);
+                            self.switch_next(true, anchor);
+                        }
+                        WM_MBUTTONUP => {
+                            let anchor = self.tray_event_rect(wp);
+                            self.tray_mute(anchor);
+                        }
+                        _ if right_click && self.kind == WindowKind::Settings => unsafe {
+                            SetForegroundWindow(self.window.hwnd);
+                        },
+                        _ if right_click => self.show(WindowKind::Menu,cursor()),
+                        _ => (),
+                    }
+                }
+                TRAY_WHEEL => {
+                    let anchor = point_from_lparam(lp)
+                        .and_then(|point| self.tray_anchor_from_point(point));
+                    self.tray_wheel(wp as isize as i32, anchor);
+                }
+                TRAY_MUTE => {
+                    let anchor = point_from_lparam(lp)
+                        .and_then(|point| self.tray_anchor_from_point(point));
+                    self.tray_mute(anchor);
+                }
+                WM_HOTKEY if self.hotkey_id != 0 && wp as i32 == self.hotkey_id => self.switch_next(false, None),
                 WM_HOTKEY => self.profile_hotkey(wp as i32),
                 WM_SETTINGCHANGE => {
                     self.sync_motion_preference();
@@ -1201,10 +1348,15 @@ impl App {
                 }
                 mixer::MESSAGE => self.mixer_updates(),
                 WM_TIMER if wp == TOAST_TIMER => {
-                    unsafe { KillTimer(self.host, TOAST_TIMER); }
-                    self.notice = None;
-                    self.toast.dismiss(self.motion_enabled,3);
-                    self.wake_motion();
+                    let remaining = self.notice_since.saturating_add(1500).saturating_sub(motion::now());
+                    if remaining > 0 {
+                        unsafe { SetTimer(self.host, TOAST_TIMER, remaining as u32, None); }
+                    } else {
+                        unsafe { KillTimer(self.host, TOAST_TIMER); }
+                        self.notice = None;
+                        self.toast.dismiss(self.motion_enabled,3);
+                        self.wake_motion();
+                    }
                 }
                 WM_TIMER if wp == HINT_TIMER => self.show_hint(),
                 WM_TIMER if wp == automation::TIMER => self.automation_tick(),
@@ -1220,8 +1372,12 @@ impl App {
                     }
                 }
                 WM_TIMER if wp == VOLUME_HOVER_TIMER => {
-                    if self.volume_anchor.is_some_and(|bounds| !point_in_rect(cursor(), bounds)) {
-                        self.hide_volume_popup();
+                    if let Some(bounds) = self.volume_anchor {
+                        if !point_in_rect(cursor(), bounds) && motion::now() >= self.volume_hold_until {
+                            self.hide_volume_popup();
+                        }
+                    } else {
+                        self.clear_volume_anchor();
                     }
                 }
                 WM_TIMER if wp == TRAY_TIMER => {
@@ -1356,6 +1512,18 @@ fn ceil_pixels(value: f32) -> i32 {
     whole + i32::from(value > whole as f32)
 }
 fn down(key: u16) -> bool { unsafe { GetKeyState(key as i32) < 0 } }
+fn point_from_lparam(packed: LPARAM) -> Option<POINT> {
+    (packed != 0).then(|| POINT {
+        x: (packed as u16 as i16) as i32,
+        y: ((packed >> 16) as u16 as i16) as i32,
+    })
+}
+fn point_from_wparam(packed: WPARAM) -> POINT {
+    POINT {
+        x: (packed as u16 as i16) as i32,
+        y: ((packed >> 16) as u16 as i16) as i32,
+    }
+}
 fn logical_point(packed: LPARAM, scale: f32) -> (f32,f32) {
     ((packed as u16 as i16) as f32 / scale, ((packed >> 16) as u16 as i16) as f32 / scale)
 }
