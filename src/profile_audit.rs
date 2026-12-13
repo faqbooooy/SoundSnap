@@ -6,7 +6,7 @@ use windows_sys::Win32::{
     System::Threading::{CreateProcessW, Sleep, TerminateProcess,
         WaitForSingleObject, PROCESS_INFORMATION, STARTUPINFOW},
 };
-use crate::{app_picker, audio::{Audio,Volume}, automation::{self,Baseline,EndpointAction,SavedSession}, mixer,
+use crate::{app_picker, audio::{Audio,PolicyRouter,RouteResult,Volume}, automation::{self,Baseline,EndpointAction,SavedSession}, mixer,
     profile_app::{restore_apps,restore_baseline_sessions}, profiles::{self,AppLevel,Automation,Output,Profile,Trigger}, runtime,wide};
 
 pub fn fixture() -> i32 {
@@ -169,8 +169,16 @@ pub fn run() -> i32 {
         || automation::best(&loaded,&running,Some(0),|_| false) != Some(0) {
         return 18;
     }
+    let Some(pid) = running.get(&a.key).and_then(|instances| instances.first()).copied() else { return 32; };
+    let Some(router) = PolicyRouter::open() else { return 32; };
+    let original_route = router.app_output(pid);
+    let changed = matches!(router.set_app_output(&[pid], Some(&output.id)), RouteResult::Applied)
+        && router.app_output(pid).is_some_and(|id| id.eq_ignore_ascii_case(&output.id));
+    let restored = matches!(router.set_app_output(&[pid], original_route.as_deref()), RouteResult::Applied)
+        && router.app_output(pid) == original_route;
+    if !changed || !restored { return 32; }
     let Ok(sessions) = audio.sessions(Some(&output.id)) else { return 19; };
-    let mut baseline = Baseline {output:output.clone(),volume:Volume{level:0,muted:false},restored:BTreeSet::new(),
+    let mut baseline = Baseline {output:output.clone(),volume:Volume{level:0,muted:false},restored:BTreeSet::new(),restore:false,
         sessions:sessions.into_iter().filter(|s| s.value.key == a.key).map(|s| SavedSession {
             instance:s.instance,key:s.value.key,volume:s.value.volume,
         }).collect()};

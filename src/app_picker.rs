@@ -123,7 +123,7 @@ pub enum ExeSelection { Cancelled, Invalid, Failed, Selected(Trigger) }
 pub fn select_exe(owner: HWND) -> ExeSelection {
     let mut path = vec![0u16; 32768];
     let filter = wide(&format!("{} (*.exe)\0*.exe\0",tr("Приложения")));
-    let title = wide(tr("Выбрать EXE"));
+    let title = wide(tr("Выберите приложение"));
     let extension = wide("exe");
     let accepted = unsafe {
         let mut options: OPENFILENAMEW = zeroed();

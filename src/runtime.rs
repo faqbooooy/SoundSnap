@@ -1,7 +1,8 @@
 use alloc::{string::String, vec, vec::Vec};
 use core::{alloc::{GlobalAlloc, Layout}, ptr::{null, null_mut}, slice};
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, LocalFree, GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE},
+    Foundation::{CloseHandle, GetLastError, LocalFree, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND,
+        GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE},
     Storage::FileSystem::*,
     System::{Environment::{GetCommandLineW, GetEnvironmentVariableW}, LibraryLoader::GetModuleFileNameW,
         Memory::{GetProcessHeap, HeapAlloc, HeapFree, HeapReAlloc}, Threading::ExitProcess},
@@ -96,25 +97,30 @@ fn data_paths(name: &str, temporary: &str) -> Option<(Vec<u16>, Vec<u16>, Vec<u1
 }
 
 pub fn read_settings() -> Option<String> {
-    String::from_utf8(read_data("\\settings.json", 65536)?).ok()
+    String::from_utf8(read_data("\\settings.json", 65536).ok()??).ok()
 }
 
-pub fn read_data(name: &str, limit: i64) -> Option<Vec<u8>> {
-    let (_, path, _) = data_paths(name, "")?;
+pub fn read_data(name: &str, limit: i64) -> Result<Option<Vec<u8>>, ()> {
+    let (_, path, _) = data_paths(name, "").ok_or(())?;
     unsafe {
         let file = CreateFileW(path.as_ptr(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, null(),
             OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, null_mut());
-        if file == INVALID_HANDLE_VALUE { return None; }
+        if file == INVALID_HANDLE_VALUE {
+            return match GetLastError() {
+                ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => Ok(None),
+                _ => Err(()),
+            };
+        }
         let mut size = 0i64;
         if GetFileSizeEx(file,&mut size) == 0 || !(0..=limit).contains(&size) {
             CloseHandle(file);
-            return None;
+            return Err(());
         }
         let mut text = vec![0u8; size as usize];
         let mut read = 0;
         let ok = ReadFile(file,text.as_mut_ptr(),size as u32,&mut read,null_mut()) != 0;
         CloseHandle(file);
-        (ok && read as usize == text.len()).then_some(text)
+        if ok && read as usize == text.len() { Ok(Some(text)) } else { Err(()) }
     }
 }
 

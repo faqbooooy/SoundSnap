@@ -10,7 +10,7 @@ unsafe impl<T: Send> Sync for Lock<T> {}
 unsafe impl<T: Send> Send for Lock<T> {}
 
 impl<T> Lock<T> {
-    pub fn new(value: T) -> Self {
+    pub const fn new(value: T) -> Self {
         Self { native: UnsafeCell::new(SRWLOCK { Ptr: core::ptr::null_mut() }), value: UnsafeCell::new(value) }
     }
 

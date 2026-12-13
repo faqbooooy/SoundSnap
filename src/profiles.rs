@@ -5,7 +5,7 @@ pub const LIMIT: usize = 32;
 pub const APP_LIMIT: usize = 128;
 const FILE: &str = "\\profiles.dat";
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Output {
     pub id: String,
     pub name: String,
@@ -26,7 +26,7 @@ impl AppLevel {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Profile {
     pub name: String,
     pub output: Output,
@@ -41,13 +41,13 @@ pub struct Profile {
     pub automation: Automation,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Trigger {
     pub key: String,
     pub name: String,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Automation {
     pub trigger: Option<Trigger>,
     pub require_output: bool,
@@ -60,13 +60,15 @@ impl Default for Automation {
     }
 }
 
-pub fn load() -> Vec<Profile> {
-    runtime::read_data(FILE, 16 * 1024 * 1024)
-        .and_then(|data| decode(&data)).unwrap_or_default()
+pub fn load() -> Result<Vec<Profile>, ()> {
+    match runtime::read_data(FILE, 16 * 1024 * 1024)? {
+        Some(data) => decode(&data).ok_or(()),
+        None => Ok(Vec::new()),
+    }
 }
 
 pub fn save(profiles: &[Profile]) -> bool {
-    runtime::write_data(FILE, "\\profiles.tmp", &encode(profiles))
+    load().is_ok() && runtime::write_data(FILE, "\\profiles.tmp", &encode(profiles))
 }
 
 pub(crate) fn encode(profiles: &[Profile]) -> Vec<u8> {

@@ -1,24 +1,32 @@
-#![windows_subsystem = "windows"]
+﻿#![windows_subsystem = "windows"]
 #![no_std]
 #![no_main]
 
 extern crate alloc;
 
+mod accessibility;
 mod audio;
 mod automation;
 mod app_picker;
+mod editor_ui;
 mod gfx;
 mod locale;
 mod motion;
 mod mixer;
+mod mixer_ui;
+mod output_ui;
 mod palette;
+mod picker_ui;
 mod profile_app;
 #[cfg(feature = "profile-audit")]
 mod profile_audit;
 mod profile_ui;
 mod profiles;
+mod profiles_ui;
 mod runtime;
 mod settings;
+mod settings_ui;
+mod shell;
 mod sync;
 mod tray_mouse;
 mod ui;
@@ -27,7 +35,7 @@ use alloc::{string::String, vec::Vec};
 use core::{cell::RefCell, mem::{size_of, zeroed}, ptr::{null, null_mut}};
 use windows_sys::Win32::{
     Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
-    Graphics::{Dwm::DwmSetWindowAttribute, Gdi::{GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST}},
+    Graphics::{Dwm::DwmSetWindowAttribute, Gdi::{GetMonitorInfoW, MonitorFromPoint, ScreenToClient, MONITORINFO, MONITOR_DEFAULTTONEAREST}},
     System::{Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE},
         LibraryLoader::GetModuleHandleW, Threading::CreateMutexW},
     UI::{HiDpi::{GetDpiForMonitor, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, MDT_EFFECTIVE_DPI},
@@ -39,11 +47,12 @@ use locale::{tr, Language};
 use palette::{Palette, DARK, LIGHT};
 use profile_app::ProfileState;
 use settings::{Mode, Settings, Shortcut};
-use ui::{Action, Panel, SettingsView};
+use ui::{Action, SettingsView};
 
 const TRAY_MESSAGE: u32 = WM_APP + 1;
 const TRAY_WHEEL: u32 = WM_APP + 2;
 const TRAY_MUTE: u32 = WM_APP + 3;
+pub(crate) const WM_BROWSE_EXE: u32 = WM_APP + 4;
 const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const TOAST_TIMER: usize = 1;
@@ -57,8 +66,7 @@ const MOTION_TIMER: usize = 8;
 const VOLUME_HOLD_MS: u64 = 1500;
 const TRAY_FALLBACK_SIZE: i32 = 48;
 const EDIT_WIGGLE: [f32; 13] = [0.,1.4,2.3,1.1,-1.2,-2.1,-0.8,0.9,1.35,0.55,-0.55,-0.5,0.];
-const SHORTCUT_HINT: &str = "Нажмите на сочетание, чтобы изменить его";
-const THEME_HINT: &str = "Применяется сразу";
+const SHORTCUT_HINT: &str = "Нажмите, чтобы сменить сочетание клавиш";
 const CLASS: &str = "SoftAudioSwitch.Native";
 const HOST_TITLE: &str = "SoftAudioSwitch.Host";
 const TRAY_READY: &str = "SoftAudioSwitch.TrayReady";
@@ -107,30 +115,166 @@ fn core_check() -> i32 {
 
 fn render_check() -> i32 {
     let Some(_session) = GraphicsSession::new() else { return 5 };
-    if !gfx::pixel_font_ready() { return 7; }
-    let mut form = SettingsView { shortcut: Shortcut { key: 0x78, mods: 3 }, startup: false,
-        capture: false, feedback: SHORTCUT_HINT, theme_hint: THEME_HINT, language_error: false };
+    for (language, test_label, cancel_label) in [
+        (Language::Russian, "Проверить профиль", "Отмена"),
+        (Language::English, "Test profile", "Cancel"),
+    ] {
+        locale::apply(language);
+        let result = render_language_check(test_label, cancel_label);
+        if result != 0 { return result; }
+    }
+    0
+}
+
+fn render_language_check(test_label: &str, cancel_label: &str) -> i32 {
+    let mut form = SettingsView { shortcut: Shortcut { key: 0x78, mods: 3 },
+        mute_shortcut: Shortcut { key: 0x4D, mods: 3 }, startup: false,
+        capture: false, capture_mute: false, feedback: SHORTCUT_HINT, theme: Mode::System, language: Language::System };
     let devices = [Device { id: "sample".into(), name: tr("Динамики (Realtek(R) Audio)").into(), selected: true },
         Device { id: "sample-2".into(), name: tr("Динамики (Logitech PRO X Gaming Headset)").into(), selected: false }];
+    let levels = [Some(72), None];
+    let cycle = [true, true];
     for palette in [&LIGHT, &DARK] {
-        let model = Panel {
-            devices: &devices, excluded: &[], start: 0, rows: 2, error: false,
-            volume: Some(Volume { level: 72, muted: false }),
-            editing: false, expanded: false, wiggle: 0., profile: None,
+        let model = output_ui::Model {
+            devices: &devices, cycle: &cycle, levels: &levels, start: 0, rows: 2, error: false,
+            volume: Some(Volume { level: 72, muted: false }), profile: None, profile_modified: false,
+            shortcut: "Ctrl+Alt+F9".into(), next: Some(1),
         };
-        let Some(mut panel) = Surface::new(ui::PANEL_WIDTH, model.height()) else { return 5 };
-        let Some(mut settings) = Surface::new(ui::PANEL_WIDTH, ui::SETTINGS_HEIGHT) else { return 5 };
+        let Some(mut panel) = Surface::new(shell::WIDTH, model.height()) else { return 5 };
+        let Some(mut settings_new) = Surface::new(shell::WIDTH, shell::HEIGHT) else { return 5 };
         let Some(mut toast) = Surface::new(ui::TOAST_WIDTH,ui::TOAST_HEIGHT) else { return 5 };
         let Some(mut tray) = Surface::new(ui::TRAY_VOLUME_WIDTH,ui::TRAY_VOLUME_HEIGHT) else { return 5 };
-        if !panel.draw(1., |g| ui::panel(g, palette, model, None, None))
-            || !settings.draw(1., |g| ui::settings(g, palette, &form, Mode::System, None, None))
-            || !tray.draw(1., |g| ui::tray_volume(g, palette, Volume { level: 72, muted: false }))
+        if !panel.draw(1., |g| output_ui::draw(g, palette, &model, None, None))
+            || !settings_new.draw(1., |g| settings_ui::draw(g, palette, &form, None, None))
+            || !tray.draw(1., |g| ui::tray_volume(g, palette, Volume { level: 72, muted: false }, tr("Динамики"), ui::TRAY_VOLUME_WIDTH as f32))
             || !toast.draw(1., |g| ui::toast(g, palette, tr("Звук переключён"), tr("Динамики"))) {
             return 5;
         }
-        if !panel.rounded_alpha() || !settings.rounded_alpha() || !toast.rounded_alpha() { return 6; }
+        if !panel.rounded_alpha() { return 20; }
+        if !settings_new.rounded_alpha() { return 22; }
+        if !tray.rounded_alpha() { return 23; }
+        if !toast.rounded_alpha() { return 24; }
         form.startup = true;
     }
+    for (dark, muted, size) in [(true, false, 16), (true, true, 24), (false, false, 32), (false, true, 16)] {
+        let icon = gfx::tray_icon(dark, muted, size);
+        if icon.is_null() { return 5; }
+        unsafe { DestroyIcon(icon); }
+    }
+    let mixer_items = [profile_ui::MixerItem {
+        key: "discord".into(), name: "Discord".into(), exe_path: None,
+        volume: Volume { level: 78, muted: false }, active: true, peak: 62,
+        count: 2, expanded: false, is_child: false, can_route: true,
+        routed_id: Some("sample-2".into()), routed_name: Some(tr("Наушники").into()),
+        instances: alloc::vec!["i1".into(), "i2".into()], pids: alloc::vec![1001, 1002],
+    }];
+    let resolved = alloc::collections::BTreeMap::new();
+    let mixer_view = profile_ui::View {
+        page: profile_ui::Page::Mixer, editor_tab: profile_ui::EditorTab::Sound, editor_menu: None,
+        list: &[], selected: None, profile_modified: false, draft: None, edit_index: None,
+        editing_existing: false, confirm_delete: false, confirm_exit: false, menu_start: 0, preview_active: false, storage_failed: false,
+        choices: &[], query: "", show_popular: false, resolved_popular: &resolved,
+        active_trigger: None, profile_running: false, available_height: 800.,
+        outputs: &devices, start: 0, typing: false, capturing: false, select_text: false,
+        error: "", mixer_output: Some(&devices[0].name), mixer_outputs: &devices, mixer_items: &mixer_items,
+        mixer_menu: None, mixer_saving: false, mixer_save_name: "",
+        mixer_master: Some(Volume { level: 72, muted: false }), mixer_active_only: false,
+        mixer_query: "", mixer_active_count: 1, mixer_total_count: 1,
+        routing_name: Some("Discord"), routing_current: Some("sample-2"), mixer_loading: false,
+        mixer_unavailable: false, mixer_incomplete: 0, mixer_write_failed: false, mixer_route_error: None,
+    };
+    let Some(mut mixer_surface) = Surface::new(profile_ui::window_width(mixer_view.page), mixer_view.height()) else { return 5 };
+    if !mixer_surface.draw(1., |g| profile_ui::draw(g, &DARK, &mixer_view, None, None))
+        || !mixer_surface.rounded_alpha() {
+        return 6;
+    }
+    let Some(mut mixer_new) = Surface::new(shell::WIDTH, shell::HEIGHT) else { return 5 };
+    if !mixer_new.draw(1., |g| mixer_ui::draw(g, &DARK, &mixer_view, None, None))
+        || !mixer_new.rounded_alpha() {
+        return 6;
+    }
+    let sample_output = profiles::Output { id: "sample".into(), name: devices[0].name.clone() };
+    let sample_profile = profiles::Profile {
+        name: tr("Наушники").into(), output: sample_output, volume: Volume { level: 45, muted: false },
+        apps: alloc::vec![profiles::AppLevel { key: "sample".into(), name: "Sample".into(),
+            volume: Volume { level: 80, muted: false } }],
+        fallback: None, fallback_level: 20, reconnect: true,
+        shortcut: Some(Shortcut { key: 0x70, mods: 3 }), primary_cap: 100, fallback_cap: 100,
+        automation: profiles::Automation::default(),
+    };
+    let sample_list = [sample_profile.clone()];
+    let mut editor_view = mixer_view.clone();
+    editor_view.page = profile_ui::Page::Edit;
+    editor_view.draft = Some(&sample_profile);
+    editor_view.editing_existing = true;
+    editor_view.edit_index = Some(0);
+    editor_view.list = &sample_list;
+    editor_view.selected = Some(0);
+    editor_view.profile_running = true;
+    for tab in [profile_ui::EditorTab::Sound, profile_ui::EditorTab::Apps, profile_ui::EditorTab::Trigger] {
+        editor_view.editor_tab = tab;
+        let Some(mut surface) = Surface::new(shell::WIDTH, shell::HEIGHT) else { return 5 };
+        if !surface.draw(1., |g| editor_ui::draw(g, &DARK, &editor_view, None, None)) { return 10; }
+        if !surface.rounded_alpha() { return 11; }
+        if editor_ui::controls(&editor_view).is_empty() { return 12; }
+    }
+    let mut list_view = mixer_view.clone();
+    list_view.page = profile_ui::Page::List;
+    list_view.list = &sample_list;
+    list_view.selected = Some(0);
+    list_view.profile_running = true;
+    let Some(mut list_surface) = Surface::new(shell::WIDTH, profiles_ui::height(&list_view)) else { return 5 };
+    if !list_surface.draw(1., |g| profiles_ui::draw(g, &DARK, &list_view, None, None)) { return 13; }
+    if !list_surface.rounded_alpha() { return 14; }
+    if profiles_ui::controls(&list_view).is_empty() { return 15; }
+    let mut menu_view = mixer_view.clone();
+    menu_view.mixer_menu = Some(profile_ui::MixerMenu::Outputs);
+    let Some(mut menu_surface) = Surface::new(shell::WIDTH, shell::HEIGHT) else { return 5 };
+    if !menu_surface.draw(1., |g| mixer_ui::draw(g, &DARK, &menu_view, None, None)) { return 16; }
+    if !menu_surface.rounded_alpha() { return 17; }
+    if mixer_ui::controls(&menu_view).is_empty() { return 18; }
+    // Every output must remain selectable, including after scrolling a pinned menu.
+    let endpoints = alloc::vec![devices[0].clone(); 8];
+    let mut check = mixer_view.clone();
+    check.mixer_outputs = &endpoints;
+    check.outputs = &endpoints;
+    check.draft = Some(&sample_profile);
+    for pinned in [false, true] {
+        check.page = profile_ui::Page::Mixer;
+        check.editor_menu = None;
+        check.menu_start = 2 + usize::from(pinned);
+        check.mixer_menu = Some(if pinned { profile_ui::MixerMenu::Routing(0) } else { profile_ui::MixerMenu::Outputs });
+        let actions = mixer_ui::controls(&check);
+        let last = if pinned { Action::AppOutputPick(7) } else { Action::MixerOutputPick(7) };
+        if !actions.iter().any(|(a,_)| *a == last)
+            || pinned && !actions.iter().any(|(a,_)| *a == Action::AppOutputDefault) { return 30; }
+        check.page = profile_ui::Page::Edit;
+        check.mixer_menu = None;
+        check.editor_menu = Some(if pinned { profile_ui::EditorMenu::Fallback } else { profile_ui::EditorMenu::Primary });
+        let actions = editor_ui::controls(&check);
+        if !actions.iter().any(|(a,_)| *a == Action::ProfileOutputPick(7))
+            || pinned && !actions.iter().any(|(a,_)| *a == Action::ProfileMuteFallback) { return 31; }
+    }
+    check.editor_menu = None;
+    check.confirm_exit = true;
+    let dialog = editor_ui::controls(&check);
+    if dialog.len() != 3 || dialog[0].0 != Action::KeepEditing
+        || dialog.iter().any(|(_,r)| r.Y+r.Height > editor_ui::height(&check) as f32) { return 32; }
+    let mut profile = profile_ui::View {
+        page: profile_ui::Page::Edit, editing_existing: true, ..mixer_view
+    };
+    if profile.preview_label() != test_label { return 8; }
+    profile.preview_active = true;
+    if profile.preview_label() != cancel_label { return 8; }
+    profile.preview_active = false;
+    profile.confirm_delete = true;
+    let controls = profile_ui::controls(&profile);
+    if controls.len() != 2 || controls[0].0 != Action::ProfileCancelDelete || controls[1].0 != Action::ProfileDelete {
+        return 8;
+    }
+    let Some(mut confirmation) = Surface::new(ui::PANEL_WIDTH, profile.height()) else { return 5 };
+    if !confirmation.draw(1., |g| profile_ui::draw(g, &DARK, &profile, None, Some(Action::ProfileCancelDelete)))
+        || !confirmation.rounded_alpha() { return 6; }
     0
 }
 
@@ -162,8 +306,12 @@ unsafe fn run_single_instance(demo: bool) -> i32 {
     app.refresh_volume();
     if !app.update_tray(NIM_ADD, true) { SetTimer(host, TRAY_TIMER, 1000, None); }
     app.set_hotkey(app.settings.shortcut);
+    if !app.set_mute_hotkey(app.settings.mute_shortcut) {
+        app.notify(tr("Не удалось назначить хоткей mute"), tr("Измените его в настройках"));
+    }
     app.sync_profile_hotkeys();
     app.sync_automation_timer();
+    if demo { app.show(WindowKind::Popup, cursor()); }
     let slot = RefCell::new(app);
     APP = &slot;
     let tray_mouse = tray_mouse::TrayMouse::start(host);
@@ -222,6 +370,23 @@ unsafe fn make_window(instance: HINSTANCE, ex_style: u32, title: &str) -> HWND {
 }
 
 unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if msg == WM_BROWSE_EXE {
+        let owner = APP.as_ref().and_then(|slot| slot.try_borrow_mut().ok()).and_then(|mut app| {
+            if hwnd != app.host || app.kind != WindowKind::Profiles || app.profiles.browsing {
+                return None;
+            }
+            app.profiles.browsing = true;
+            Some(app.window.hwnd)
+        });
+        if let Some(owner) = owner {
+            let selection = app_picker::select_exe(owner);
+            if let Some(mut app) = APP.as_ref().and_then(|slot| slot.try_borrow_mut().ok()) {
+                app.profiles.browsing = false;
+                app.apply_exe_selection(selection);
+            }
+            return 0;
+        }
+    }
     let value = APP.as_ref().and_then(|slot| slot.try_borrow_mut().ok())
         .and_then(|mut app| app.message(hwnd, msg, wp, lp));
     value.unwrap_or_else(|| DefWindowProcW(hwnd, msg, wp, lp))
@@ -233,10 +398,10 @@ impl WindowKind {
     fn title(self) -> &'static str {
         match self {
             Self::Hidden => "",
-            Self::Popup => tr("Звук — устройства вывода"),
-            Self::Settings => tr("Настройки звука"),
+            Self::Popup => tr("SoundSnap — устройства вывода"),
+            Self::Settings => tr("SoundSnap — настройки"),
             Self::Profiles => tr("SoundSnap — микшер и профили"),
-            Self::Menu => tr("Звук — меню"),
+            Self::Menu => tr("SoundSnap — меню"),
         }
     }
 }
@@ -276,8 +441,14 @@ impl Layer {
         self.pixels.as_ref().is_some_and(|surface| surface.present(self.hwnd,position,self.frame.opacity))
     }
     fn reveal(&mut self, passive: bool) {
-        if !self.shown {
-            unsafe { ShowWindow(self.hwnd,if passive {SW_SHOWNOACTIVATE} else {SW_SHOW}); }
+        if passive {
+            // Reassert the Z order even when refreshing an already visible tray popup.
+            self.shown = unsafe {
+                SetWindowPos(self.hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW) != 0
+            };
+        } else if !self.shown {
+            unsafe { ShowWindow(self.hwnd, SW_SHOW); }
             self.shown = true;
         }
     }
@@ -291,7 +462,7 @@ impl Layer {
     }
     fn prepare_passive(&mut self, enabled: bool, offset: i32) {
         if enabled && (!self.shown || self.transition.as_ref().is_some_and(motion::Transition::closing)) {
-            self.fade_in(24,offset,115);
+            self.fade_in(24,offset,130);
         }
     }
     fn dismiss(&mut self, enabled: bool, offset: i32) {
@@ -302,7 +473,7 @@ impl Layer {
                 self.hide();
             } else {
                 let end = motion::Frame { opacity: 0, offset };
-                self.transition = Some(motion::Transition::new(self.frame,end,85));
+                self.transition = Some(motion::Transition::new(self.frame,end,120));
             }
         }
     }
@@ -348,16 +519,16 @@ struct DemoDevice { device: Device, hidden: bool }
 fn demo_devices() -> Vec<DemoDevice> {
     [
         tr("Наушники Bluetooth"),
-        tr("Акустика рабочего стола"),
+        tr("Настольные колонки"),
         tr("Монитор Studio Display (HDMI)"),
         tr("USB ЦАП — линейный выход"),
         tr("Наушники для игр"),
         tr("Домашний кинотеатр (HDMI)"),
         tr("Портативная колонка"),
         tr("Динамики ноутбука"),
-        tr("Геймпад — аудиовыход"),
+        tr("Аудио через геймпад"),
         tr("Монитор конференц-зала"),
-        tr("Виртуальный выход для записи"),
+        tr("Виртуальное устройство для записи"),
     ].into_iter().enumerate().map(|(index, name)| DemoDevice {
         device: Device {
             id: alloc::format!("demo:{index}"),
@@ -370,18 +541,23 @@ fn demo_devices() -> Vec<DemoDevice> {
 
 struct App {
     instance: HINSTANCE, host: HWND, taskbar_message: u32,
-    icon: HICON, tray_exists: bool, tray_version4: bool, dark: bool, taskbar_dark: bool, tray_muted: bool,
+    icon: HICON, tray_size: i32, tray_exists: bool, tray_version4: bool, dark: bool, taskbar_dark: bool, tray_muted: bool,
+    opened_from_menu: bool,
     settings: Settings, hotkey_id: i32, hotkey: Option<Shortcut>,
+    mute_hotkey_id: i32, mute_hotkey: Option<Shortcut>,
     profiles: ProfileState,
+    accessibility: accessibility::Controls,
     audio: Audio, devices: Vec<Device>, device_error: bool, volume: Option<Volume>,
     demo_devices: Vec<DemoDevice>,
     editing_devices: bool, other_expanded: bool, excluded: Vec<bool>,
+    cycle: Vec<bool>, device_levels: Vec<Option<i32>>,
     edit_frame: usize, wheel_remainder: i32,
     window: Layer, toast: Layer, hint: Layer, notice: Option<Notice>, notice_since: u64, kind: WindowKind,
     volume_popup: Layer, volume_anchor: Option<RECT>,
     volume_scrolled: bool, hover_device: Option<String>, volume_hold_until: u64,
     motion_enabled: bool, motion_timer: bool,
     form: Option<SettingsView>, hover: Option<Action>, focus: Option<Action>, pressed: Option<Action>,
+    last_click: Option<(Action, u64)>,
     slider_update: Option<(Action, i32)>,
     width: i32, height: i32, scale: f32, rows: usize, start: usize, area: RECT,
     position: POINT, anchor: POINT, tracking_mouse: bool,
@@ -393,26 +569,38 @@ impl App {
         locale::apply(settings.language);
         Self {
             instance, host, taskbar_message: unsafe { RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()) },
-            icon: null_mut(), tray_exists: false, tray_version4: false, dark: settings::dark(settings.theme), taskbar_dark: settings::taskbar_dark(),
-            tray_muted: false, volume_popup: Layer::new(), volume_anchor: None,
+            icon: null_mut(), tray_size: 0, tray_exists: false, tray_version4: false, dark: settings::dark(settings.theme), taskbar_dark: settings::taskbar_dark(),
+            tray_muted: false, opened_from_menu: false, volume_popup: Layer::new(), volume_anchor: None,
             volume_scrolled: false, hover_device: None, volume_hold_until: 0,
             motion_enabled: motion::allowed(), motion_timer: false,
-            settings, hotkey_id: 0, hotkey: None, profiles: ProfileState::new(), audio: Audio::default(), devices: Vec::new(),
+            settings, hotkey_id: 0, hotkey: None, mute_hotkey_id: 0, mute_hotkey: None, profiles: ProfileState::new(), audio: Audio::default(), devices: Vec::new(),
+            accessibility: accessibility::Controls::default(),
             demo_devices: Vec::new(),
             editing_devices: false, other_expanded: false, excluded: Vec::new(),
+            cycle: Vec::new(), device_levels: Vec::new(),
             edit_frame: 0, wheel_remainder: 0,
             device_error: false, volume: None, window: Layer::new(), toast: Layer::new(), hint: Layer::new(),
             notice: None, notice_since: 0, kind: WindowKind::Hidden, form: None, hover: None, focus: None, pressed: None,
-            slider_update: None,
+            last_click: None, slider_update: None,
             width: 0, height: 0, scale: 1., rows: 4, start: 0, area: unsafe { zeroed() },
             position: POINT {x:0,y:0}, anchor: POINT {x:0,y:0}, tracking_mouse: false,
         }
     }
 
+    fn desired_tray_size(&self) -> i32 {
+        let base = unsafe { GetSystemMetrics(SM_CXSMICON) };
+        let scaled = unsafe { tray_rect(self.host) }.map(|bounds| {
+            let center = POINT { x: (bounds.left + bounds.right) / 2, y: (bounds.top + bounds.bottom) / 2 };
+            let (_, scale) = screen(center);
+            ceil_pixels(16. * scale)
+        }).unwrap_or(base);
+        scaled.max(base).clamp(16, 64)
+    }
+
     fn update_tray(&mut self, operation: u32, redraw: bool) -> bool {
         unsafe {
-            let new_icon = if redraw || self.icon.is_null() {
-                let size = GetSystemMetrics(SM_CXSMICON).clamp(16, 64).max(32);
+            let size = self.desired_tray_size();
+            let new_icon = if redraw || self.icon.is_null() || self.tray_size != size {
                 gfx::tray_icon(self.taskbar_dark, self.tray_muted, size)
             } else { self.icon };
             if new_icon.is_null() { return false; }
@@ -420,15 +608,19 @@ impl App {
             data.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
             data.hWnd = self.host;
             data.uID = 1;
-            data.uFlags = NIF_MESSAGE | NIF_ICON;
+            data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
             data.uCallbackMessage = TRAY_MESSAGE;
             data.hIcon = new_icon;
+            let tip = wide(tr("SoundSnap — устройства вывода"));
+            let count = tip.len().min(data.szTip.len() - 1);
+            data.szTip[..count].copy_from_slice(&tip[..count]);
             if Shell_NotifyIconW(operation, &data) == 0 {
                 if new_icon != self.icon { DestroyIcon(new_icon); }
                 return false;
             }
             if new_icon != self.icon && !self.icon.is_null() { DestroyIcon(self.icon); }
             self.icon = new_icon;
+            self.tray_size = size;
             self.tray_exists = true;
             if operation == NIM_ADD {
                 let mut version: NOTIFYICONDATAW = zeroed();
@@ -452,6 +644,17 @@ impl App {
         }
         self.hotkey = Some(shortcut);
         self.hotkey_id = id;
+        true
+    }
+    fn set_mute_hotkey(&mut self, shortcut: Shortcut) -> bool {
+        if self.mute_hotkey == Some(shortcut) { return true; }
+        let id = if self.mute_hotkey_id == 3 { 4 } else { 3 };
+        unsafe {
+            if RegisterHotKey(self.host, id, shortcut.mods | MOD_NOREPEAT, shortcut.key) == 0 { return false; }
+            if self.mute_hotkey_id != 0 { UnregisterHotKey(self.host, self.mute_hotkey_id); }
+        }
+        self.mute_hotkey = Some(shortcut);
+        self.mute_hotkey_id = id;
         true
     }
 
@@ -499,7 +702,8 @@ impl App {
         }
     }
     fn sync_language(&mut self) {
-        if !locale::apply(self.settings.language) { return; }
+        let language = self.form.as_ref().map_or(self.settings.language, |form| form.language);
+        if !locale::apply(language) { return; }
         match self.kind {
             WindowKind::Hidden => return,
             WindowKind::Popup => self.refresh_devices(),
@@ -509,19 +713,14 @@ impl App {
         if !self.window.hwnd.is_null() {
             unsafe { SetWindowTextW(self.window.hwnd,wide(self.kind.title()).as_ptr()); }
         }
+        if self.tray_exists { self.update_tray(NIM_MODIFY, false); }
         self.hide_hint();
         self.geometry();
         self.draw_window();
     }
     fn change_language(&mut self, language: Language) {
-        let mut next = self.settings;
-        next.language = language;
-        let saved = language == self.settings.language || next.save();
-        if let Some(form) = &mut self.form { form.language_error = !saved; }
-        if saved {
-            self.settings = next;
-            self.sync_language();
-        }
+        if let Some(form) = &mut self.form { form.language = language; }
+        self.sync_language();
         self.draw_window();
     }
     fn sync_theme(&mut self) {
@@ -530,7 +729,8 @@ impl App {
             self.taskbar_dark = tray;
             if !self.update_tray(NIM_MODIFY, true) { self.update_tray(NIM_ADD, true); }
         }
-        let dark = settings::dark(self.settings.theme);
+        let theme = self.form.as_ref().map_or(self.settings.theme, |form| form.theme);
+        let dark = settings::dark(theme);
         let changed = dark != self.dark;
         self.dark = dark;
         if changed {
@@ -542,21 +742,47 @@ impl App {
         }
     }
 
-    fn window_model(&self) -> Panel<'_> {
-        Panel { devices: &self.devices, excluded: &self.excluded, start: self.start, rows: self.rows,
-            error: self.device_error, volume: self.volume,
-            editing: self.editing_devices, expanded: self.other_expanded,
-            wiggle: EDIT_WIGGLE[self.edit_frame], profile: self.profiles.name() }
+    fn window_model(&self) -> output_ui::Model<'_> {
+        output_ui::Model {
+            devices: &self.devices, cycle: &self.cycle, levels: &self.device_levels,
+            start: self.start, rows: self.rows, error: self.device_error, volume: self.volume,
+            profile: self.profiles.name(), profile_modified: self.profiles.modified(),
+            shortcut: self.settings.shortcut.labels().join("+"), next: self.next_device(),
+        }
+    }
+    fn next_device(&self) -> Option<usize> {
+        let enabled: Vec<usize> = (0..self.devices.len())
+            .filter(|index| self.cycle.get(*index).copied().unwrap_or(true))
+            .collect();
+        if enabled.is_empty() { return None; }
+        let current = self.devices.iter().position(|device| device.selected);
+        let next = current.and_then(|position| enabled.iter().copied().find(|index| *index > position))
+            .or_else(|| enabled.first().copied());
+        next.filter(|index| Some(*index) != current)
     }
     fn refresh_devices(&mut self) {
         let old_focus = match self.focus { Some(Action::Device(i)) => self.devices.get(i).map(|d| d.id.clone()), _ => None };
         let result = self.audio.devices();
         self.device_error = result.is_err();
         let devices = result.unwrap_or_default().into_iter().map(|device| {
-            let excluded = settings::device_hidden(&device.id);
-            (device, excluded)
-        }).chain(self.demo_devices.iter().map(|demo| (demo.device.clone(), demo.hidden)));
-        (self.devices, self.excluded) = devices.unzip();
+            let cycle = settings::device_cycle(&device.id);
+            let level = settings::device_volume(&device.id).map(|value| (value * 100. + 0.5) as i32);
+            (device, cycle, level)
+        }).chain(self.demo_devices.iter().map(|demo| {
+            (demo.device.clone(), !demo.hidden, Some(72))
+        }));
+        let mut next_devices = Vec::new();
+        let mut next_cycle = Vec::new();
+        let mut next_levels = Vec::new();
+        for (device, cycle, level) in devices {
+            next_devices.push(device);
+            next_cycle.push(cycle);
+            next_levels.push(level);
+        }
+        self.excluded = next_cycle.iter().map(|cycle| !*cycle).collect();
+        self.devices = next_devices;
+        self.cycle = next_cycle;
+        self.device_levels = next_levels;
         self.refresh_volume();
         self.start = self.start.min(self.devices.len().saturating_sub(self.rows));
         if let Some(id) = old_focus {
@@ -587,24 +813,25 @@ impl App {
         }
         match self.audio.devices() {
             Ok(mut devices) => {
-                devices.retain(|device| !settings::device_hidden(&device.id));
+                devices.retain(|device| settings::device_cycle(&device.id));
                 let index = devices.iter().position(|d| d.selected).map_or(0, |i| i + 1);
                 if let Some(device) = devices.get(index).or_else(|| devices.first()).filter(|d| !d.selected) {
                     self.select_device(device, from_tray, anchor);
                 } else {
-                    self.notify(tr("Переключение недоступно"),
-                        if devices.is_empty() { tr("Нет основных устройств") } else { tr("Доступно одно основное устройство") });
+                    self.notify(tr("Не на что переключиться"),
+                        if devices.is_empty() { tr("Список для переключения пуст") } else { tr("В списке только одно устройство") });
                 }
             }
-            Err(_) => self.notify(tr("Не удалось переключить звук"), tr("Попробуйте выбрать выход вручную")),
+            Err(_) => self.notify(tr("Не удалось переключить звук"), tr("Выберите устройство в списке")),
         }
     }
     fn select_device(&mut self, device: &Device, from_tray: bool, anchor: Option<RECT>) {
+        if !self.finish_profile_preview() { return; }
         if self.demo_devices.iter().any(|demo| demo.device.id == device.id) {
-            self.notify(tr("Демонстрационное устройство"), tr("Выход звука не изменился"));
+            self.notify(tr("Демонстрационное устройство"), tr("Звук остался на прежнем устройстве"));
             return;
         }
-        match self.audio.select(&device.id) {
+        match self.audio.select_output(&device.id, self.profiles.name().is_none()) {
             Ok(true) => {
                 self.deactivate_profile();
                 if !from_tray { self.hide_volume_popup(); }
@@ -616,15 +843,25 @@ impl App {
                 if self.kind == WindowKind::Popup {
                     for row in &mut self.devices { row.selected = row.id.eq_ignore_ascii_case(&device.id); }
                     self.draw_window();
+                } else if self.kind == WindowKind::Profiles && matches!(self.profiles.page, profile_ui::Page::Mixer | profile_ui::Page::MixerOutputs) {
+                    self.sync_mixer_watch();
+                    self.draw_window();
                 }
             }
-            Ok(false) => self.notify(tr("Смена выхода не подтверждена"), tr("Проверьте активное устройство")),
-            Err(_) => self.notify(tr("Не удалось выбрать устройство"), tr("Проверьте, что оно подключено")),
+            Ok(false) => self.notify(tr("Не удалось проверить, куда идёт звук"), tr("Проверьте устройство вывода в Windows")),
+            Err(_) => self.notify(tr("Не удалось переключиться на устройство"), tr("Проверьте подключение устройства")),
+        }
+    }
+    fn profile_level(&self, action: Action, x: f32) -> i32 {
+        if self.kind == WindowKind::Profiles && self.profiles.page == profile_ui::Page::Mixer {
+            self.profiles.mixer_slider_level(action, x)
+        } else {
+            profile_ui::slider_level(self.profiles.page, action, x)
         }
     }
     fn queue_slider(&mut self, action: Action, x: f32) {
         if action != Action::Volume {
-            self.profile_drag(action,profile_ui::level(x),false);
+            self.profile_drag(action,self.profile_level(action,x),false);
             return;
         }
         let level = ui::volume_level(x);
@@ -647,6 +884,7 @@ impl App {
         update
     }
     fn limit_profile_volume(&mut self, level: i32) -> i32 {
+        if self.profiles.preview_active() { return level; }
         let cap = self.profile_cap();
         if level > cap && self.cap_applies_to_current_output() { cap } else { level }
     }
@@ -654,23 +892,30 @@ impl App {
         let Some(volume) = self.volume else { return };
         let level = self.limit_profile_volume(level);
         if level == volume.level { return; }
+        self.note_manual_change();
         let _ = self.audio.set_volume(level);
         self.refresh_volume();
         self.draw_window();
     }
     fn tray_wheel(&mut self, delta: i32, anchor: Option<RECT>) {
+        if !self.finish_profile_preview() { return; }
         self.wheel_remainder += delta;
         let steps = self.wheel_remainder / WHEEL_DELTA as i32;
         self.wheel_remainder %= WHEEL_DELTA as i32;
         if steps != 0 {
             if let Ok(volume) = self.audio.volume() {
                 let level = self.limit_profile_volume((volume.level + steps * 2).clamp(0, 100));
-                if level != volume.level { let _ = self.audio.set_volume(level); }
+                if level != volume.level {
+                    self.note_manual_change();
+                    let _ = self.audio.set_volume(level);
+                }
             }
         }
         self.show_volume_popup(anchor);
     }
     fn tray_mute(&mut self, anchor: Option<RECT>) {
+        if !self.finish_profile_preview() { return; }
+        self.note_manual_change();
         let _ = self.audio.toggle_mute();
         self.show_volume_popup(anchor);
     }
@@ -689,20 +934,14 @@ impl App {
         let bounds = unsafe { tray_rect(self.host) };
         if self.tray_version4 {
             let point = point_from_wparam(wp);
-            Some(bounds.unwrap_or(RECT {
-                left: point.x, top: point.y,
-                right: point.x + TRAY_FALLBACK_SIZE, bottom: point.y + TRAY_FALLBACK_SIZE,
-            }))
+            Some(bounds.unwrap_or_else(|| centered_fallback_rect(point)))
         } else {
             bounds
         }
     }
     fn current_tray_rect(&self) -> Option<RECT> { unsafe { tray_icon_at(self.host, cursor()) } }
     fn tray_anchor_from_point(&self, point: POINT) -> Option<RECT> {
-        unsafe { tray_rect(self.host) }.or_else(|| Some(RECT {
-            left: point.x, top: point.y,
-            right: point.x + TRAY_FALLBACK_SIZE, bottom: point.y + TRAY_FALLBACK_SIZE,
-        }))
+        unsafe { tray_rect(self.host) }.or_else(|| Some(centered_fallback_rect(point)))
     }
     fn arm_volume_timer(&mut self) {
         unsafe { SetTimer(self.host, VOLUME_HOVER_TIMER, 125, None); }
@@ -769,8 +1008,9 @@ impl App {
     fn draw_volume_popup(&mut self) -> bool {
         let Some(bounds) = self.volume_anchor else { return false; };
         let palette = self.palette();
-        let (width, height) = if self.volume_scrolled {
-            (ui::TRAY_VOLUME_WIDTH, ui::TRAY_VOLUME_HEIGHT)
+        let volume_name = self.volume_scrolled.then(|| self.current_device_name());
+        let (width, height) = if let Some(name) = volume_name.as_ref() {
+            (ui::tray_device_width(name), ui::TRAY_VOLUME_HEIGHT)
         } else {
             (ui::tray_device_width(self.hover_device.as_deref().unwrap_or("")), ui::TRAY_DEVICE_HEIGHT)
         };
@@ -792,9 +1032,10 @@ impl App {
                 self.clear_volume_anchor();
                 return false;
             };
+            let name = volume_name.as_deref().unwrap_or("");
             self.volume_popup.ensure(self.instance, true, tr("SoundSnap — громкость"))
                 && self.volume_popup.paint(position, width, height, scale,
-                    |g| ui::tray_volume(g, palette, volume))
+                    |g| ui::tray_volume(g, palette, volume, name, width as f32))
         } else {
             let name = self.hover_device.as_deref().unwrap_or("");
             self.volume_popup.ensure(self.instance, true, tr("Устройство вывода"))
@@ -839,28 +1080,34 @@ impl App {
 
     fn show(&mut self, kind: WindowKind, anchor: POINT) {
         self.hide_volume_popup();
+        let from_menu = self.kind == WindowKind::Menu;
         let opening = self.kind == WindowKind::Hidden;
         self.sync_theme();
         self.leave_page();
         self.anchor = anchor;
         let (area, scale) = screen(anchor);
         self.area = area;
-        self.scale = scale;
+        self.scale = scale * shell::ZOOM;
         self.kind = kind;
         match kind {
             WindowKind::Popup => {
+                self.opened_from_menu = false;
                 self.editing_devices = false;
                 self.other_expanded = false;
-                self.rows = ui::rows_for_height((area.bottom - area.top) as f32 / scale);
+                self.rows = 3;
                 self.refresh_devices();
                 self.start = self.devices.iter().position(|row| row.selected)
                     .map_or(0, |index| index.saturating_sub(self.rows - 1)).min(self.devices.len().saturating_sub(self.rows));
             }
             WindowKind::Settings => {
-                self.form = Some(SettingsView { shortcut: self.settings.shortcut, startup: settings::launched_on_startup(),
-                    capture: false, feedback: SHORTCUT_HINT, theme_hint: THEME_HINT, language_error: false });
+                self.opened_from_menu = from_menu;
+                self.form = Some(SettingsView { shortcut: self.settings.shortcut,
+                    mute_shortcut: self.settings.mute_shortcut, startup: settings::launched_on_startup(),
+                    capture: false, capture_mute: false, feedback: SHORTCUT_HINT,
+                    theme: self.settings.theme, language: self.settings.language });
             }
             WindowKind::Profiles => {
+                self.opened_from_menu = from_menu;
                 self.reset_profile_view();
             }
             WindowKind::Menu => (),
@@ -891,9 +1138,14 @@ impl App {
     }
     fn geometry(&mut self) {
         (self.width, self.height) = match self.kind {
-            WindowKind::Popup => (ui::PANEL_WIDTH, self.window_model().height()),
-            WindowKind::Settings => (ui::PANEL_WIDTH, ui::SETTINGS_HEIGHT),
-            WindowKind::Profiles => (ui::PANEL_WIDTH, self.profile_model().height()),
+            WindowKind::Popup => (shell::WIDTH, self.window_model().height()),
+            WindowKind::Profiles if self.profiles.page == profile_ui::Page::List =>
+                (shell::WIDTH, profiles_ui::height(&self.profile_model())),
+            WindowKind::Settings => (shell::WIDTH, shell::HEIGHT),
+            WindowKind::Profiles if self.profiles.page == profile_ui::Page::Edit =>
+                (shell::WIDTH, editor_ui::height(&self.profile_model())),
+            WindowKind::Profiles if matches!(self.profiles.page, profile_ui::Page::Mixer | profile_ui::Page::PickApps | profile_ui::Page::TriggerPicker) => (shell::WIDTH, shell::HEIGHT),
+            WindowKind::Profiles => (profile_ui::window_width(self.profiles.page), self.profile_model().height()),
             WindowKind::Menu => (ui::MENU_WIDTH, ui::MENU_HEIGHT),
             WindowKind::Hidden => return,
         };
@@ -909,13 +1161,18 @@ impl App {
                                 y: y.clamp(area.top,(area.bottom - h).max(area.top)) };
     }
     fn draw_window(&mut self) -> bool {
+        if self.kind == WindowKind::Popup || (self.kind == WindowKind::Profiles && matches!(self.profiles.page, profile_ui::Page::List | profile_ui::Page::Edit)) {
+            self.geometry();
+        }
         let palette = self.palette();
-        let panel = Panel { devices: &self.devices, excluded: &self.excluded, start: self.start, rows: self.rows,
-            error: self.device_error, volume: self.volume,
-            editing: self.editing_devices, expanded: self.other_expanded,
-            wiggle: EDIT_WIGGLE[self.edit_frame], profile: self.profiles.name() };
-        let profiles = self.profiles.view(self.profile_height_budget());
-        let (hover, focus, mode, kind, form) = (self.hover,self.focus,self.settings.theme,self.kind,self.form.as_ref());
+        let profiles = self.profiles.view(self.profile_height_budget(), self.volume);
+        let panel = output_ui::Model {
+            devices: &self.devices, cycle: &self.cycle, levels: &self.device_levels,
+            start: self.start, rows: self.rows, error: self.device_error, volume: self.volume,
+            profile: self.profiles.name(), profile_modified: profiles.profile_modified,
+            shortcut: self.settings.shortcut.labels().join("+"), next: self.next_device(),
+        };
+        let (hover, focus, kind, form) = (self.hover,self.focus,self.kind,self.form.as_ref());
         if kind == WindowKind::Hidden || self.window.hwnd.is_null() { return false; }
         let help = if matches!(hover, Some(Action::Help(_))) && self.pressed.is_none() {
             self.controls().into_iter().find_map(|(action, bounds)| match action {
@@ -926,8 +1183,12 @@ impl App {
         let height = self.height as f32;
         let painted = self.window.paint(self.position, self.width, self.height, self.scale, |g| {
             match kind {
-                WindowKind::Popup => ui::panel(g, palette, panel, hover, focus),
-                WindowKind::Settings => { if let Some(form) = form { ui::settings(g, palette, form, mode, hover, focus); } }
+                WindowKind::Popup => output_ui::draw(g, palette, &panel, hover, focus),
+                WindowKind::Settings => { if let Some(form) = form { settings_ui::draw(g, palette, form, hover, focus); } }
+                WindowKind::Profiles if profiles.page == profile_ui::Page::Mixer => mixer_ui::draw(g, palette, &profiles, hover, focus),
+                WindowKind::Profiles if profiles.page == profile_ui::Page::List => profiles_ui::draw(g, palette, &profiles, hover, focus),
+                WindowKind::Profiles if profiles.page == profile_ui::Page::Edit => editor_ui::draw(g, palette, &profiles, hover, focus),
+                WindowKind::Profiles if profiles.page.is_app_picker() => picker_ui::draw(g, palette, &profiles, hover, focus),
                 WindowKind::Profiles => profile_ui::draw(g,palette,&profiles,hover,focus),
                 WindowKind::Menu => ui::menu(g, palette, hover, focus),
                 WindowKind::Hidden => (),
@@ -936,7 +1197,10 @@ impl App {
                 profile_ui::draw_tooltip(g, palette, help, bounds, height);
             }
         });
-        if painted { self.wake_motion(); }
+        if painted {
+            self.publish_accessibility();
+            self.wake_motion();
+        }
         painted
     }
     fn leave_page(&mut self) {
@@ -946,9 +1210,18 @@ impl App {
             self.stop_device_animation();
             self.devices.clear();
             self.excluded.clear();
+            self.cycle.clear();
+            self.device_levels.clear();
         }
-        if self.kind == WindowKind::Profiles { self.profiles.close(); }
-        self.form = None;
+        if self.kind == WindowKind::Profiles {
+            self.finish_profile_preview();
+            self.profiles.close();
+        }
+        if self.form.take().is_some() {
+            locale::apply(self.settings.language);
+            self.dark = settings::dark(self.settings.theme);
+            if self.tray_exists { self.update_tray(NIM_MODIFY, false); }
+        }
         self.hover = None;
         self.focus = None;
         self.pressed = None;
@@ -969,7 +1242,7 @@ impl App {
     }
 
     fn notify(&mut self, title: &str, text: &str) {
-        self.notice = Some(Notice {title: title.to_uppercase(), text: text.into(), monitor: cursor()});
+        self.notice = Some(Notice {title: title.into(), text: text.into(), monitor: cursor()});
         self.notice_since = motion::now();
         self.draw_toast();
         unsafe { SetTimer(self.host, TOAST_TIMER, 1500, None); }
@@ -981,7 +1254,7 @@ impl App {
         let position = POINT { x: (area.right - ceil_pixels((ui::TOAST_WIDTH + 16) as f32 * scale)).max(area.left),
             y: (area.bottom - ceil_pixels((ui::TOAST_HEIGHT + 16) as f32 * scale)).max(area.top) };
         self.toast.prepare_passive(self.motion_enabled,ceil_pixels(5. * scale));
-        if self.toast.ensure(self.instance, true, tr("Звук — уведомление"))
+        if self.toast.ensure(self.instance, true, tr("SoundSnap — уведомление"))
             && self.toast.paint(position, ui::TOAST_WIDTH, ui::TOAST_HEIGHT, scale, |g| ui::toast(g,palette,&note.title,&note.text)) {
             self.toast.reveal(true);
             self.wake_motion();
@@ -996,22 +1269,18 @@ impl App {
     }
     fn show_hint(&mut self) {
         unsafe { KillTimer(self.host, HINT_TIMER); }
-        if self.kind != WindowKind::Popup || self.pressed.is_some() { return; }
-        let text = match self.hover {
-            Some(Action::Device(index) | Action::QuickDevice(index)) => {
-                let Some(device) = self.devices.get(index) else { return };
-                let limit = if self.editing_devices { 27 } else { 32 };
-                if !matches!(self.hover, Some(Action::QuickDevice(_))) && device.name.chars().count() < limit {
-                    return;
-                }
-                &device.name
-            }
-            _ => return,
-        };
+        if self.pressed.is_some() { return; }
+        let Some(action) = self.hover.or(self.focus) else { return };
+        let Some(text) = self.output_label(action).map(alloc::string::String::from) else { return };
         let palette = self.palette();
-        let position = cursor();
-        let width = (text.chars().count() as i32 * 7 + 20).clamp(110, 450);
-        let height = 28;
+        let position = if self.hover.is_some() { cursor() } else {
+            let Some((_, bounds)) = self.controls().into_iter().find(|(control,_)| *control == action) else { return };
+            POINT { x: self.position.x + (bounds.X * self.scale) as i32,
+                y: self.position.y + ((bounds.Y + bounds.Height) * self.scale) as i32 - 16 }
+        };
+        let ideal_width = text.chars().count() as i32 * 7 + 20;
+        let width = ideal_width.clamp(110, 450).min(((self.area.right - self.area.left) as f32 / self.scale) as i32);
+        let height = if ideal_width > width { 48 } else { 28 };
         let position = POINT { x: position.x.min(self.area.right - ceil_pixels(width as f32*self.scale)).max(self.area.left),
             y: (position.y + 19).min(self.area.bottom - ceil_pixels(height as f32*self.scale)).max(self.area.top) };
         self.hint.prepare_passive(self.motion_enabled,2);
@@ -1020,7 +1289,9 @@ impl App {
                 g.use_panel_typography();
                 let r = gfx::rect(0.5,0.5,width as f32-1.,height as f32-1.);
                 g.rounded(r,7.,palette.surface,Some(palette.border));
-                g.text(text,gfx::rect(7.,0.,width as f32-14.,height as f32),12.,false,0,palette.ink);
+                let area = gfx::rect(7.,4.,width as f32-14.,height as f32-8.);
+                if height > 28 { g.wrapped_text(&text,area,12.,palette.ink); }
+                else { g.text(&text,area,12.,false,0,palette.ink); }
             }) {
             self.hint.reveal(true);
             self.wake_motion();
@@ -1029,11 +1300,35 @@ impl App {
         }
     }
 
+    fn output_label(&self, action: Action) -> Option<&str> {
+        match action {
+            Action::Pin(i) => Some(tr(if self.cycle.get(i).copied().unwrap_or(false) { "Убрать из цикла" } else { "Добавить в цикл" })),
+            Action::Next => self.next_device().and_then(|i| self.devices.get(i)).map(|d| d.name.as_str()),
+            Action::Settings => Some(tr("Настройки")),
+            Action::MixerSwitchNext => Some(tr("Следующее устройство")),
+            Action::AppToggleGroup(i) => Some(tr(if self.profile_model().mixer_items.get(i).is_some_and(|a| a.expanded) { "Скрыть сеансы" } else { "Показать сеансы" })),
+            Action::AppForget(_) => Some(tr("Убрать из профиля")),
+            Action::ProfileEdit(_) => Some(tr("Изменить профиль")),
+            Action::Device(index) | Action::QuickDevice(index) => self.devices.get(index).map(|device| device.name.as_str()),
+            _ if self.kind == WindowKind::Profiles => self.profile_output_label(action),
+            _ => None,
+        }
+    }
+
     fn controls(&self) -> Vec<(Action, windows_sys::Win32::Graphics::GdiPlus::RectF)> {
         match self.kind {
-            WindowKind::Popup => ui::panel_controls(&self.window_model()),
-            WindowKind::Settings => ui::settings_controls().into(),
-            WindowKind::Profiles => profile_ui::controls(&self.profile_model()),
+            WindowKind::Popup => output_ui::controls(&self.window_model()),
+            WindowKind::Settings => self.form.as_ref().map(settings_ui::controls).unwrap_or_default(),
+            WindowKind::Profiles => {
+                let view = self.profile_model();
+                match view.page {
+                    profile_ui::Page::Mixer => mixer_ui::controls(&view),
+                    profile_ui::Page::List => profiles_ui::controls(&view),
+                    profile_ui::Page::Edit => editor_ui::controls(&view),
+                    profile_ui::Page::PickApps | profile_ui::Page::TriggerPicker => picker_ui::controls(&view),
+                    _ => profile_ui::controls(&view),
+                }
+            }
             WindowKind::Menu => ui::menu_controls().into(),
             WindowKind::Hidden => Vec::new(),
         }
@@ -1043,6 +1338,31 @@ impl App {
     }
     fn invoke(&mut self, action: Action) {
         match action {
+            Action::Tab(tab) => match tab {
+                shell::Tab::Output => if self.kind != WindowKind::Popup { self.show(WindowKind::Popup, self.anchor); },
+                shell::Tab::Mixer => self.profile_action(Action::Mixer),
+                shell::Tab::Profiles => self.profile_action(Action::Profiles),
+            },
+            Action::Pin(index) => {
+                if let (Some(device), Some(&current)) = (self.devices.get(index), self.cycle.get(index)) {
+                    let next = !current;
+                    let saved = if let Some(demo) = self.demo_devices.iter_mut()
+                        .find(|demo| demo.device.id == device.id) {
+                        demo.hidden = !next;
+                        true
+                    } else {
+                        settings::set_device_cycle(&device.id, next)
+                    };
+                    if saved {
+                        self.cycle[index] = next;
+                        self.excluded[index] = !next;
+                        self.draw_window();
+                    } else {
+                        self.notify(tr("Не удалось сохранить список"), tr("Попробуйте ещё раз"));
+                    }
+                }
+            }
+            Action::Next => self.switch_next(false, None),
             Action::Device(index) if self.editing_devices => {
                 if let (Some(device), Some(&excluded)) = (self.devices.get(index), self.excluded.get(index)) {
                     let hidden = !excluded;
@@ -1070,31 +1390,57 @@ impl App {
                 self.refresh_device_page(Action::OtherDevices);
             }
             Action::Settings => self.show(WindowKind::Settings,self.anchor),
-            Action::Open | Action::Back | Action::Cancel => self.show(WindowKind::Popup,self.anchor),
+            Action::Open => self.show(WindowKind::Popup,self.anchor),
+            Action::Back | Action::Cancel => if self.kind == WindowKind::Settings && self.opened_from_menu {
+                self.hide();
+            } else {
+                self.show(WindowKind::Popup,self.anchor);
+            },
             Action::Close => self.hide(),
             Action::Exit => unsafe { PostQuitMessage(0); },
             Action::Mute => {
+                self.note_manual_change();
                 let _ = self.audio.toggle_mute();
                 self.refresh_volume();
                 self.draw_window();
             }
-            Action::Startup => if let Some(form) = self.form.as_mut() { form.startup = !form.startup; self.draw_window(); },
+            Action::Startup => {
+                let Some(form) = self.form.as_mut() else { return; };
+                let next = !form.startup;
+                if !settings::set_startup(next) {
+                    self.form_error("Не удалось изменить автозапуск.");
+                    return;
+                }
+                form.startup = next;
+                form.feedback = SHORTCUT_HINT;
+                self.persist_form();
+                self.draw_window();
+            }
             Action::Shortcut => if let Some(form) = self.form.as_mut() {
                 form.capture = true;
-                form.feedback = "Esc — отменить ввод";
+                form.capture_mute = false;
+                form.feedback = "Esc — отмена";
+                self.draw_window();
+            },
+            Action::MuteShortcut => if let Some(form) = self.form.as_mut() {
+                form.capture = false;
+                form.capture_mute = true;
+                form.feedback = "Esc — отмена";
                 self.draw_window();
             },
             Action::Theme(index) => {
-                let mut next = self.settings;
-                next.theme = ui::MODES[index as usize];
-                let applied = next.theme == self.settings.theme || next.save();
                 if let Some(form) = self.form.as_mut() {
-                    form.theme_hint = if applied { THEME_HINT } else { "Не удалось сохранить тему." };
+                    form.theme = ui::MODES[index as usize];
                 }
-                if applied { self.settings = next; self.sync_theme(); }
+                self.sync_theme();
+                self.persist_form();
                 self.draw_window();
             }
-            Action::Language(language) => self.change_language(language),
+            Action::Language(language) => {
+                self.change_language(language);
+                self.persist_form();
+                self.draw_window();
+            }
             Action::Save => self.save_form(),
             Action::Help(_) => {
                 self.hover = Some(action);
@@ -1105,31 +1451,56 @@ impl App {
             action => self.profile_action(action),
         }
     }
-    fn save_form(&mut self) {
-        let Some(form) = &self.form else { return; };
-        let (shortcut,startup) = (form.shortcut,form.startup);
-        let previous = self.hotkey;
-        if !self.set_hotkey(shortcut) {
-            self.form_error("Клавиша недоступна. Выберите другую.");
-            return;
-        }
-        let old_startup = settings::startup_value();
-        let startup_changed = startup != settings::launched_on_startup();
+    fn persist_form(&mut self) -> bool {
+        let Some(form) = self.form else { return false; };
         let mut next = self.settings;
-        next.shortcut = shortcut;
-        if (startup_changed && !settings::set_startup(startup)) ||
-            (next.shortcut != self.settings.shortcut && !next.save()) {
-            if startup_changed { settings::set_startup_value(old_startup.as_deref()); }
-            if let Some(old) = previous { self.set_hotkey(old); } else { self.clear_hotkey(); }
+        next.theme = form.theme;
+        next.language = form.language;
+        if !next.save() {
             self.form_error("Не удалось сохранить настройки.");
-            return;
+            return false;
         }
         self.settings = next;
-        self.show(WindowKind::Popup, self.anchor);
+        if let Some(form) = self.form.as_mut() { form.feedback = "Изменения сохранены"; }
+        true
+    }
+    fn apply_settings(&mut self) -> bool {
+        let Some(form) = self.form else { return false; };
+        let (cycle, mute) = (form.shortcut, form.mute_shortcut);
+        if cycle == mute {
+            self.form_error("Это сочетание уже используется.");
+            return false;
+        }
+        let (previous_cycle, previous_mute) = (self.hotkey, self.mute_hotkey);
+        let mut next = self.settings;
+        next.shortcut = cycle;
+        next.mute_shortcut = mute;
+        next.theme = form.theme;
+        next.language = form.language;
+        if cycle != self.settings.shortcut || mute != self.settings.mute_shortcut {
+            self.clear_hotkey();
+            self.clear_mute_hotkey();
+        }
+        let cycle_ok = self.set_hotkey(cycle);
+        let mute_ok = cycle_ok && self.set_mute_hotkey(mute);
+        if !cycle_ok || !mute_ok || !next.save() {
+            if let Some(old) = previous_cycle { self.set_hotkey(old); } else { self.clear_hotkey(); }
+            if let Some(old) = previous_mute { self.set_mute_hotkey(old); } else { self.clear_mute_hotkey(); }
+            self.form_error("Это сочетание недоступно. Укажите другое.");
+            return false;
+        }
+        self.settings = next;
+        if let Some(form) = self.form.as_mut() { form.feedback = "Изменения сохранены"; }
+        true
+    }
+    fn save_form(&mut self) {
+        if !self.apply_settings() { return; }
+        if self.opened_from_menu { self.hide(); } else { self.show(WindowKind::Popup, self.anchor); }
     }
     fn form_error(&mut self, text: &'static str) {
         if let Some(form) = self.form.as_mut() {
             form.capture = false;
+            form.capture_mute = false;
             form.feedback = text;
         }
         self.draw_window();
@@ -1139,13 +1510,40 @@ impl App {
         self.hotkey_id = 0;
         self.hotkey = None;
     }
+    fn clear_mute_hotkey(&mut self) {
+        if self.mute_hotkey_id != 0 { unsafe { UnregisterHotKey(self.host,self.mute_hotkey_id); } }
+        self.mute_hotkey_id = 0;
+        self.mute_hotkey = None;
+    }
 
-    fn scroll(&mut self, delta: i32) {
+    fn scroll(&mut self, delta: i32, lx: f32, ly: f32) {
         if self.kind == WindowKind::Profiles && self.pressed.is_none() {
+            if self.move_output_menu(if delta < 0 { 1 } else { -1 }, false) { return; }
+            if self.profile_model().confirm_exit || self.profile_model().confirm_delete { return; }
+            if self.profiles.page == profile_ui::Page::Mixer {
+                let hit = self.hit(lx, ly);
+                let steps = (delta + if delta >= 0 { WHEEL_DELTA as i32 / 2 } else { -(WHEEL_DELTA as i32 / 2) })
+                    / WHEEL_DELTA as i32;
+                if steps != 0 {
+                    if hit == Some(Action::MixerMaster) {
+                        if let Some(volume) = self.volume {
+                            self.set_volume_level((volume.level + steps * 4).clamp(0, 100));
+                        }
+                        return;
+                    }
+                    let overflows = self.profile_model().count() > self.profile_model().rows();
+                    if let Some(Action::AppVolume(i)) = hit {
+                        if down(VK_CONTROL) || !overflows {
+                            self.mixer_step(i, steps * 4);
+                            return;
+                        }
+                    }
+                }
+            }
             self.profile_scroll(delta);
             return;
         }
-        if self.kind != WindowKind::Popup || self.pressed.is_some() || !(self.editing_devices || self.other_expanded) {
+        if self.kind != WindowKind::Popup || self.pressed.is_some() || self.devices.len() <= self.rows {
             return;
         }
         let start = if delta < 0 { (self.start + 1).min(self.devices.len().saturating_sub(self.rows)) }
@@ -1159,20 +1557,45 @@ impl App {
         }
     }
     fn move_focus(&mut self, step: i32) {
+        if self.kind == WindowKind::Profiles && self.move_output_menu(step, true) { return; }
         let actions: Vec<_> = self.controls().into_iter().map(|(action,_)| action).collect();
         if actions.is_empty() { return; }
+        self.hover = None;
+        self.hide_hint();
+        if self.kind == WindowKind::Profiles {
+            let view = self.profile_model();
+            let can_scroll = matches!(view.page,profile_ui::Page::List | profile_ui::Page::Mixer)
+                || view.page.is_app_picker() || (view.page == profile_ui::Page::Edit
+                && view.editor_tab == profile_ui::EditorTab::Apps && !view.confirm_exit && !view.confirm_delete);
+            let visible = |a: Action| matches!(a, Action::ProfileEdit(_) | Action::ProfileApply(_) | Action::ProfileDeactivate
+                | Action::ProfileAppPick(_) | Action::AppMute(_) | Action::AppVolume(_) | Action::AppForget(_)
+                | Action::AppOutput(_) | Action::AppToggleGroup(_));
+            let bounds = |list: &[Action]| if step > 0 { list.iter().rev().copied().find(|a| visible(*a)) }
+                else { list.iter().copied().find(|a| visible(*a)) };
+            let more = if step > 0 { view.start + view.rows() < view.count() } else { view.start > 0 };
+            if can_scroll && more && self.focus.is_some() && self.focus == bounds(&actions) {
+                self.profile_scroll(-step);
+                let next: Vec<_> = self.controls().into_iter().map(|(a,_)| a).filter(|a| visible(*a) && !actions.contains(a)).collect();
+                self.focus = if step > 0 { next.first() } else { next.last() }.copied();
+                self.focus_changed();
+                return;
+            }
+        }
         if self.kind == WindowKind::Popup {
             if let Some(Action::Device(index)) = self.focus {
                 let end = self.start + self.rows;
                 if step > 0 && index + 1 == end && end < self.devices.len() {
                     self.start += 1;
-                    self.focus = Some(Action::Device(index+1));
-                    self.draw_window();
+                    self.focus = Some(Action::Pin(index+1));
+                    self.focus_changed();
                     return;
-                } else if step < 0 && index == self.start && index > 0 {
+                }
+            }
+            if let Some(Action::Pin(index)) = self.focus {
+                if step < 0 && index == self.start && index > 0 {
                     self.start -= 1;
                     self.focus = Some(Action::Device(index-1));
-                    self.draw_window();
+                    self.focus_changed();
                     return;
                 }
             }
@@ -1180,10 +1603,18 @@ impl App {
         let index = self.focus.and_then(|focus| actions.iter().position(|item| *item == focus))
             .map_or(if step < 0 {actions.len()-1} else {0}, |i| (i as i32 + step).rem_euclid(actions.len() as i32) as usize);
         self.focus = Some(actions[index]);
+        self.focus_changed();
+    }
+
+    fn focus_changed(&mut self) {
+        if self.focus.and_then(|action| self.output_label(action)).is_some() {
+            unsafe { SetTimer(self.host,HINT_TIMER,350,None); }
+        }
         self.draw_window();
     }
 
     fn key(&mut self, vk: u32) -> bool {
+        if vk as u16 == VK_F4 && down(VK_MENU) { return false; }
         if self.kind == WindowKind::Profiles {
             if self.profiles.capturing {
                 match vk as u16 {
@@ -1201,7 +1632,7 @@ impl App {
                 return true;
             }
             if self.profiles.typing {
-                if vk as u16 == VK_ESCAPE { self.profile_char(13); }
+                if vk as u16 == VK_ESCAPE { self.cancel_typing(); }
                 return true;
             }
             if let Some(action) = self.focus.filter(|action| is_profile_slider(*action)) {
@@ -1224,30 +1655,46 @@ impl App {
                 return true;
             }
         }
-        if self.kind == WindowKind::Settings && self.form.as_ref().is_some_and(|form| form.capture) {
-            let form = self.form.as_mut().unwrap();
-            if vk == u32::from(VK_ESCAPE) {
-                form.capture = false; form.feedback = SHORTCUT_HINT;
-            } else if matches!(vk, 0x10..=0x12 | 0x5b..=0x5c | 0xa0..=0xa5) { return true; }
-            else {
-                let mods = u32::from(down(VK_MENU)) | u32::from(down(VK_CONTROL)) << 1 | u32::from(down(VK_SHIFT)) << 2;
-                if vk == u32::from(VK_F12) || (mods == 0 && !(0x70..=0x87).contains(&vk)) {
-                    form.feedback = "Выберите F-клавишу (кроме F12) или сочетание.";
-                } else {
-                    form.shortcut = Shortcut { key: vk, mods };
+        let capturing = self.form.as_ref().is_some_and(|form| form.capture || form.capture_mute);
+        if self.kind == WindowKind::Settings && capturing {
+            let mut apply = false;
+            {
+                let form = self.form.as_mut().unwrap();
+                if vk == u32::from(VK_ESCAPE) {
                     form.capture = false;
+                    form.capture_mute = false;
                     form.feedback = SHORTCUT_HINT;
+                } else if matches!(vk, 0x10..=0x12 | 0x5b..=0x5c | 0xa0..=0xa5) {
+                    return true;
+                } else {
+                    let mods = u32::from(down(VK_MENU)) | u32::from(down(VK_CONTROL)) << 1 | u32::from(down(VK_SHIFT)) << 2;
+                    if vk == u32::from(VK_F12) || (mods == 0 && !(0x70..=0x87).contains(&vk)) {
+                        form.feedback = "Нажмите сочетание или F1–F24, кроме F12.";
+                    } else {
+                        if form.capture { form.shortcut = Shortcut { key: vk, mods }; }
+                        else { form.mute_shortcut = Shortcut { key: vk, mods }; }
+                        form.capture = false;
+                        form.capture_mute = false;
+                        form.feedback = SHORTCUT_HINT;
+                        apply = true;
+                    }
                 }
             }
+            if apply { self.apply_settings(); }
             self.draw_window();
             return true;
         }
         match vk as u16 {
-            VK_ESCAPE if self.kind == WindowKind::Settings => self.invoke(Action::Back),
-            VK_ESCAPE if self.kind == WindowKind::Profiles => self.profile_back(),
+            VK_ESCAPE if self.kind == WindowKind::Settings => self.invoke(Action::Cancel),
+            VK_ESCAPE if self.kind == WindowKind::Profiles => {
+                if !self.cancel_profile_step() { self.profile_back(); }
+            }
             VK_ESCAPE if self.kind == WindowKind::Popup && self.editing_devices => self.invoke(Action::EditDevices),
             VK_ESCAPE => self.hide(),
             VK_LEFT if self.kind == WindowKind::Settings && down(VK_MENU) => self.invoke(Action::Back),
+            VK_LEFT if self.kind == WindowKind::Profiles && down(VK_MENU) => {
+                if !self.cancel_profile_step() { self.profile_back(); }
+            }
             VK_TAB => self.move_focus(if down(VK_SHIFT) {-1} else {1}),
             VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN | VK_HOME | VK_END | VK_PRIOR | VK_NEXT if self.focus == Some(Action::Volume) => {
                 if let Some(volume) = self.volume {
@@ -1293,7 +1740,7 @@ impl App {
                             let anchor = self.tray_event_rect(wp);
                             self.tray_mute(anchor);
                         }
-                        _ if right_click && self.kind == WindowKind::Settings => unsafe {
+                        _ if right_click && (self.kind == WindowKind::Settings || (self.kind == WindowKind::Profiles && (self.profiles.page == profile_ui::Page::Edit || self.profiles.page.is_app_picker()))) => unsafe {
                             SetForegroundWindow(self.window.hwnd);
                         },
                         _ if right_click => self.show(WindowKind::Menu,cursor()),
@@ -1311,11 +1758,15 @@ impl App {
                     self.tray_mute(anchor);
                 }
                 WM_HOTKEY if self.hotkey_id != 0 && wp as i32 == self.hotkey_id => self.switch_next(false, None),
+                WM_HOTKEY if self.mute_hotkey_id != 0 && wp as i32 == self.mute_hotkey_id => self.tray_mute(None),
                 WM_HOTKEY => self.profile_hotkey(wp as i32),
                 WM_SETTINGCHANGE => {
                     self.sync_motion_preference();
                     self.sync_language();
                     self.sync_theme();
+                    if self.tray_exists && self.desired_tray_size() != self.tray_size {
+                        if !self.update_tray(NIM_MODIFY, true) { self.update_tray(NIM_ADD, true); }
+                    }
                 }
                 WM_THEMECHANGED => self.sync_theme(),
                 audio::WM_ENDPOINTS => {
@@ -1330,9 +1781,7 @@ impl App {
                     }
                     self.profile_endpoint_changed();
                     if self.kind == WindowKind::Popup {
-                        let old_height = self.height;
                         self.refresh_devices();
-                        if old_height != self.window_model().height() { self.geometry(); }
                         self.draw_window();
                     } else {
                         self.refresh_volume();
@@ -1396,10 +1845,28 @@ impl App {
             return Some(0);
         }
         if hwnd != self.window.hwnd || self.kind == WindowKind::Hidden { return None; }
+        if msg == WM_GETOBJECT && lp as i32 == OBJID_CLIENT {
+            return Some(self.accessibility.object(hwnd, wp));
+        }
+        if msg == accessibility::COMMAND {
+            if let Some((action, operation)) = self.accessibility.action(wp, lp) {
+                match operation {
+                    0 => {
+                        self.hover = None;
+                        self.focus = Some(action);
+                        self.focus_changed();
+                    }
+                    1 if !is_slider(action) => self.invoke(action),
+                    2..=102 if action == Action::Volume => self.set_volume_level(i32::from(operation - 2)),
+                    2..=102 if is_profile_slider(action) => self.profile_drag(action,i32::from(operation - 2),true),
+                    _ => (),
+                }
+            }
+            return Some(0);
+        }
         let (x,y) = logical_point(lp,self.scale);
         match msg {
             WM_ACTIVATE if wp & 0xffff == WA_INACTIVE as usize
-                && self.kind != WindowKind::Settings
                 && !(self.kind == WindowKind::Profiles && matches!(self.profiles.page,
                     profile_ui::Page::Edit | profile_ui::Page::Apps | profile_ui::Page::PickApps
                     | profile_ui::Page::Output | profile_ui::Page::Fallback | profile_ui::Page::Primary
@@ -1408,10 +1875,22 @@ impl App {
                 && self.kind == WindowKind::Profiles && self.profiles.page.is_app_picker() => {
                 self.refresh_running_picker();
             }
-            WM_CLOSE => self.hide(),
+            WM_CLOSE => {
+                if self.kind == WindowKind::Profiles && (self.profiles.page == profile_ui::Page::Edit || self.profiles.page.is_app_picker()) {
+                    if !self.cancel_profile_step() { self.profile_back(); }
+
+                } else {
+                    self.hide();
+                }
+            }
             WM_CHAR if self.kind == WindowKind::Profiles && self.profiles.typing => self.profile_char(wp as u16),
             WM_KEYDOWN | WM_SYSKEYDOWN => { if !self.key(wp as u32) { return None; } }
-            WM_MOUSEWHEEL => self.scroll((wp >> 16) as i16 as i32),
+            WM_MOUSEWHEEL => {
+                let mut pt = point_from_lparam(lp).unwrap_or_else(cursor);
+                unsafe { ScreenToClient(hwnd, &mut pt); }
+                let (lx, ly) = (pt.x as f32 / self.scale, pt.y as f32 / self.scale);
+                self.scroll((wp >> 16) as i16 as i32, lx, ly);
+            }
             WM_MOUSEMOVE => {
                 if let Some(action) = self.pressed.filter(|action| is_slider(*action)) {
                     self.queue_slider(action,x);
@@ -1426,7 +1905,7 @@ impl App {
                 if item != self.hover {
                     self.hover = item;
                     self.hide_hint();
-                    if matches!(item, Some(Action::Device(_) | Action::QuickDevice(_))) {
+                    if item.and_then(|action| self.output_label(action)).is_some() {
                         unsafe { SetTimer(self.host,HINT_TIMER,650,None); }
                     }
                     self.draw_window();
@@ -1439,7 +1918,34 @@ impl App {
             }
             WM_LBUTTONDOWN => {
                 self.hide_hint();
-                self.pressed = self.hit(x,y);
+                let hit = self.hit(x,y);
+                let now = motion::now();
+                let is_double = hit.is_some_and(|action| is_slider(action)
+                    && self.last_click.is_some_and(|(prev, t)| prev == action && now.saturating_sub(t) <= 360));
+                if is_double {
+                    self.last_click = None;
+                    self.pressed = None;
+                    if let Some(action) = hit {
+                        self.focus = Some(action);
+                        match action {
+                            Action::Volume | Action::MixerMaster => {
+                                if self.volume.is_some_and(|v| v.muted) {
+                                    let _ = self.audio.toggle_mute();
+                                    self.refresh_volume();
+                                }
+                                self.set_volume_level(100);
+                                self.draw_window();
+                            }
+                            Action::AppVolume(i) if self.kind == WindowKind::Profiles && self.profiles.page == profile_ui::Page::Mixer => {
+                                self.mixer_reset(i);
+                            }
+                            _ => self.queue_slider(action, x),
+                        }
+                    }
+                    return Some(0);
+                }
+                self.last_click = hit.map(|action| (action, now));
+                self.pressed = hit;
                 self.focus = self.pressed.filter(|action| is_slider(*action));
                 if self.pressed.is_some() { unsafe { SetCapture(hwnd); } }
                 if let Some(action) = self.focus { self.queue_slider(action,x); }
@@ -1450,7 +1956,7 @@ impl App {
                     if action == Action::Volume {
                         self.queue_slider(action,x);
                         self.flush_slider();
-                    } else { self.profile_drag(action,profile_ui::level(x),true); }
+                    } else { self.profile_drag(action,self.profile_level(action,x),true); }
                 }
                 unsafe { if GetCapture() == hwnd { ReleaseCapture(); } }
                 let hit = self.hit(x,y);
@@ -1465,9 +1971,17 @@ impl App {
                 self.finish_mixer_gesture(pressed);
             }
             WM_DPICHANGED => {
-                self.scale = ((wp & 0xffff) as f32 / 96.).max(1.);
+                self.scale = ((wp & 0xffff) as f32 / 96.).max(1.) * shell::ZOOM;
                 (self.area, _) = screen(self.anchor);
-                if self.kind == WindowKind::Profiles { self.clamp_profile_scroll(); }
+                if self.kind == WindowKind::Popup {
+                    self.rows = 3;
+                    self.start = self.start.min(self.devices.len().saturating_sub(self.rows));
+                } else if self.kind == WindowKind::Profiles {
+                    self.clamp_profile_scroll();
+                }
+                if self.tray_exists && self.desired_tray_size() != self.tray_size {
+                    if !self.update_tray(NIM_MODIFY, true) { self.update_tray(NIM_ADD, true); }
+                }
                 self.geometry();
                 self.draw_window();
             }
@@ -1479,9 +1993,11 @@ impl App {
 
 impl Drop for App {
     fn drop(&mut self) {
+        self.finish_profile_preview();
         self.stop_mixer_worker();
         self.audio.stop();
         self.clear_hotkey();
+        self.clear_mute_hotkey();
         unsafe {
             if self.tray_exists {
                 let mut data: NOTIFYICONDATAW = zeroed();
@@ -1503,13 +2019,22 @@ fn cursor() -> POINT {
     point
 }
 fn is_profile_slider(action: Action) -> bool {
-    matches!(action, Action::ProfileMaster | Action::ProfileFallbackLevel
+    matches!(action, Action::MixerMaster | Action::ProfileMaster | Action::ProfileFallbackLevel
         | Action::ProfilePrimaryCap | Action::ProfileFallbackCap | Action::AppVolume(_))
 }
 fn is_slider(action: Action) -> bool { action == Action::Volume || is_profile_slider(action) }
 fn ceil_pixels(value: f32) -> i32 {
     let whole = value as i32;
     whole + i32::from(value > whole as f32)
+}
+fn centered_fallback_rect(point: POINT) -> RECT {
+    let half = TRAY_FALLBACK_SIZE / 2;
+    RECT {
+        left: point.x - half,
+        top: point.y - half,
+        right: point.x - half + TRAY_FALLBACK_SIZE,
+        bottom: point.y - half + TRAY_FALLBACK_SIZE,
+    }
 }
 fn down(key: u16) -> bool { unsafe { GetKeyState(key as i32) < 0 } }
 fn point_from_lparam(packed: LPARAM) -> Option<POINT> {

@@ -87,6 +87,7 @@ impl SessionMonitor {
                     if let Some(name) = session_text(&tracked.session.control,4)
                         .filter(|name| !name.trim().is_empty() && !name.starts_with('@')) {
                         tracked.session.value.name = name;
+                        tracked.session.placeholder = false;
                     }
                 }
                 match tracked.session.sample() {
@@ -122,6 +123,16 @@ impl SessionMonitor {
 
     pub fn rows(&self) -> impl Iterator<Item = &Session> {
         self.tracked.values().filter(|row| row.readable).map(|row| &row.session)
+    }
+    pub fn sample_peaks(&mut self) -> bool {
+        let mut active = false;
+        for row in self.tracked.values_mut() {
+            if row.readable && row.session.active {
+                row.session.read_peak();
+                active = true;
+            }
+        }
+        active
     }
     pub fn incomplete(&self) -> usize {
         self.incomplete + self.tracked.values().filter(|row| !row.readable).count()

@@ -10,7 +10,12 @@ pub enum Mode { System, Light, Dark }
 pub struct Shortcut { pub key: u32, pub mods: u32 }
 
 #[derive(Clone, Copy)]
-pub struct Settings { pub shortcut: Shortcut, pub theme: Mode, pub language: Language }
+pub struct Settings {
+    pub shortcut: Shortcut,
+    pub mute_shortcut: Shortcut,
+    pub theme: Mode,
+    pub language: Language,
+}
 
 const CONTROL: i32 = 0x20000;
 const ALT: i32 = 0x40000;
@@ -35,10 +40,17 @@ fn write_device_value(kind: &str, id: &str, value: u32) -> bool {
         REG_DWORD, (&value as *const u32).cast(), 4) == 0 }
 }
 
-pub fn device_hidden(id: &str) -> bool { read_device_value("Hidden", id) == Some(1) }
-
 pub fn set_device_hidden(id: &str, hidden: bool) -> bool {
     write_device_value("Hidden", id, u32::from(hidden))
+}
+
+pub fn device_cycle(id: &str) -> bool {
+    read_device_value("Cycle", id).map_or_else(|| read_device_value("Hidden", id) != Some(1),
+        |value| value != 0)
+}
+
+pub fn set_device_cycle(id: &str, enabled: bool) -> bool {
+    write_device_value("Cycle", id, u32::from(enabled))
 }
 
 pub fn device_volume(id: &str) -> Option<f32> {
@@ -51,21 +63,67 @@ pub fn remember_volume(id: &str, scalar: f32) {
     }
 }
 
+fn json_int(text: &str, name: &str) -> Option<i32> {
+    let bytes = text.as_bytes();
+    let mut i = 0usize;
+    let mut depth = 0usize;
+    let read_string = |pos: &mut usize| -> Option<&str> {
+        if bytes.get(*pos) != Some(&b'"') { return None; }
+        *pos += 1;
+        let start = *pos;
+        while *pos < bytes.len() {
+            if bytes[*pos] == b'\\' { *pos += 2; continue; }
+            if bytes[*pos] == b'"' {
+                let end = *pos;
+                *pos += 1;
+                return core::str::from_utf8(&bytes[start..end]).ok();
+            }
+            *pos += 1;
+        }
+        None
+    };
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' => {
+                let key = read_string(&mut i)?;
+                let mut rest = i;
+                while rest < bytes.len() && bytes[rest].is_ascii_whitespace() { rest += 1; }
+                if depth == 1 && bytes.get(rest) == Some(&b':') && key == name {
+                    rest += 1;
+                    while rest < bytes.len() && bytes[rest].is_ascii_whitespace() { rest += 1; }
+                    let start = rest;
+                    if bytes.get(rest) == Some(&b'-') { rest += 1; }
+                    while rest < bytes.len() && bytes[rest].is_ascii_digit() { rest += 1; }
+                    if matches!(bytes.get(rest), None | Some(b',' | b'}')) || bytes.get(rest).is_some_and(u8::is_ascii_whitespace) {
+                        return core::str::from_utf8(&bytes[start..rest]).ok()?.parse().ok();
+                    }
+                    return None;
+                }
+            }
+            b'{' | b'[' => { depth += 1; i += 1; }
+            b'}' | b']' => { depth = depth.saturating_sub(1); i += 1; }
+            _ => i += 1,
+        }
+    }
+    None
+}
+
 impl Settings {
     pub fn load() -> Self {
         let mut settings = Self { shortcut: Shortcut { key: 0x78, mods: 3 },
+            mute_shortcut: Shortcut { key: 0x4D, mods: 3 },
             theme: Mode::System, language: Language::System };
         let Some(text) = runtime::read_settings() else { return settings };
-        let read = |name: &str| -> Option<i32> {
-            let field = format!("\"{name}\"");
-            let (_, suffix) = text.split_once(&field)?;
-            let value = suffix.trim_start().strip_prefix(':')?.trim_start();
-            let end = value.find(|c: char| c == ',' || c == '}').unwrap_or(value.len());
-            value[..end].trim().parse().ok()
-        };
+        let read = |name: &str| json_int(&text, name);
         if let (Some(key @ 1..=254), Some(mods)) = (read("HotkeyKey"), read("HotkeyModifiers")) {
             if mods & !(CONTROL | ALT | SHIFT) == 0 {
                 settings.shortcut = Shortcut { key: key as u32, mods:
+                    u32::from(mods & ALT != 0) | (u32::from(mods & CONTROL != 0) << 1) | (u32::from(mods & SHIFT != 0) << 2) };
+            }
+        }
+        if let (Some(key @ 1..=254), Some(mods)) = (read("MuteHotkeyKey"), read("MuteHotkeyModifiers")) {
+            if mods & !(CONTROL | ALT | SHIFT) == 0 {
+                settings.mute_shortcut = Shortcut { key: key as u32, mods:
                     u32::from(mods & ALT != 0) | (u32::from(mods & CONTROL != 0) << 1) | (u32::from(mods & SHIFT != 0) << 2) };
             }
         }
@@ -80,9 +138,12 @@ impl Settings {
         let mods = (if self.shortcut.mods & 1 != 0 { ALT } else { 0 })
             | (if self.shortcut.mods & 2 != 0 { CONTROL } else { 0 })
             | (if self.shortcut.mods & 4 != 0 { SHIFT } else { 0 });
+        let mute_mods = (if self.mute_shortcut.mods & 1 != 0 { ALT } else { 0 })
+            | (if self.mute_shortcut.mods & 2 != 0 { CONTROL } else { 0 })
+            | (if self.mute_shortcut.mods & 4 != 0 { SHIFT } else { 0 });
         runtime::write_settings(&format!(
-            "{{\n  \"HotkeyKey\": {},\n  \"HotkeyModifiers\": {},\n  \"ThemeMode\": {},\n  \"LanguageMode\": {}\n}}",
-            self.shortcut.key, mods, self.theme as u8, self.language as u8))
+            "{{\n  \"HotkeyKey\": {},\n  \"HotkeyModifiers\": {},\n  \"MuteHotkeyKey\": {},\n  \"MuteHotkeyModifiers\": {},\n  \"ThemeMode\": {},\n  \"LanguageMode\": {}\n}}",
+            self.shortcut.key, mods, self.mute_shortcut.key, mute_mods, self.theme as u8, self.language as u8))
     }
 }
 

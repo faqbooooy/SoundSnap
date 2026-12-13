@@ -73,6 +73,7 @@ unsafe extern "system" fn on_mouse(code: i32, message: WPARAM, data: LPARAM) -> 
                 return 1;
             }
             WM_MOUSEWHEEL | WM_MBUTTONDOWN => {
+                if message as u32 == WM_MBUTTONDOWN { MIDDLE_CAPTURED = false; }
                 let input = &*(data as *const MSLLHOOKSTRUCT);
                 if tray_icon_at(HOST, input.pt).is_some() {
                     let point = packed_point(input.pt);

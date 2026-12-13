@@ -27,6 +27,7 @@ pub struct Baseline {
     pub volume: Volume,
     pub sessions: Vec<SavedSession>,
     pub restored: BTreeSet<String>,
+    pub restore: bool,
 }
 
 #[derive(Default)]
