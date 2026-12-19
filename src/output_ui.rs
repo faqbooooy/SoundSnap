@@ -6,10 +6,9 @@ const ROW_TOP: f32 = 82.;
 const ROW_TOP_PROFILE: f32 = 94.;
 const ROW_HEIGHT: f32 = 44.;
 const ROW_STEP: f32 = 50.;
-const MASTER_DIVIDER: f32 = 280.;
-const BOTTOM_DIVIDER: f32 = 334.;
-const TRACK_LEFT: f32 = 56.;
-const TRACK_WIDTH: f32 = 200.;
+
+
+use crate::ui::{TRACK_LEFT, TRACK_WIDTH};
 
 pub struct Model<'a> {
     pub devices: &'a [Device],
@@ -35,17 +34,17 @@ impl Model<'_> {
     fn row_top(&self) -> f32 { if self.has_profile() { ROW_TOP_PROFILE } else { ROW_TOP } }
     fn section_top(&self) -> f32 { if self.has_profile() { 70. } else { 58. } }
     fn row_rect(&self, row: usize) -> RectF {
-        rect(14., self.row_top() + row as f32 * ROW_STEP, 316., ROW_HEIGHT)
+        rect(14., self.row_top() + row as f32 * ROW_STEP, shell::CONTENT, ROW_HEIGHT)
     }
     fn pin_rect(&self, row: usize) -> RectF {
         let r = self.row_rect(row);
         rect(r.X + r.Width - 34., r.Y + 8., 28., 28.)
     }
-    fn mute_rect(&self) -> RectF { rect(14., 288. + self.shift(), 32., 32.) }
+    fn mute_rect(&self) -> RectF { rect(22., 288. + self.shift(), 32., 32.) }
     fn volume_rect(&self) -> RectF { rect(TRACK_LEFT - 6., 288. + self.shift(), TRACK_WIDTH + 12., 32.) }
-    fn next_rect(&self) -> RectF { rect(14., 340. + self.shift(), 226., 26.) }
-    fn shortcut_rect(&self) -> RectF { rect(246., 340. + self.shift(), 84., 24.) }
-    fn deactivate_rect(&self) -> RectF { rect(252., 46., 72., 22.) }
+    fn next_rect(&self) -> RectF { rect(14., 338. + self.shift(), shell::CONTENT, 32.) }
+    fn shortcut_rect(&self) -> RectF { rect(shell::WIDTH as f32 - 124., 342. + self.shift(), 104., 24.) }
+    fn deactivate_rect(&self) -> RectF { rect(292., 46., 72., 22.) }
     fn visible(&self) -> usize { self.devices.len().saturating_sub(self.start).min(self.rows) }
 }
 
@@ -68,18 +67,18 @@ pub fn controls(model: &Model) -> Vec<(Action, RectF)> {
 
 pub fn draw(g: &Painter, p: &Palette, model: &Model, hover: Option<Action>, focus: Option<Action>) {
     g.use_panel_typography();
-    g.rounded(rect(0.5, 0.5, (shell::WIDTH - 1) as f32, (model.height() - 1) as f32), 15.,
+    g.rounded(rect(0.5, 0.5, (shell::WIDTH - 1) as f32, (model.height() - 1) as f32), 21.,
         p.background, Some(p.line));
     shell::draw(g, p, Some(shell::Tab::Output), hover, focus);
 
     if let Some(profile) = model.profile {
-        g.rounded(rect(14., 46., 316., 22.), 7., p.active_fill, None);
+        g.rounded(rect(14., 46., shell::CONTENT, 22.), 7., p.active_fill, None);
         let label = if model.profile_modified {
             format!("{}: {} · {}", tr("Активен профиль"), profile, tr("изменён"))
         } else {
             format!("{}: {}", tr("Активен профиль"), profile)
         };
-        g.text(&label, rect(24., 46., 220., 22.), 10.5, false, 0, p.ink);
+        g.text(&label, rect(24., 46., 260., 22.), 10.5, false, 0, p.ink);
         let action = Action::ProfileDeactivate;
         if hover == Some(action) {
             g.rounded(model.deactivate_rect(), 6., p.hover, None);
@@ -91,14 +90,14 @@ pub fn draw(g: &Painter, p: &Palette, model: &Model, hover: Option<Action>, focu
     }
 
     let section = model.section_top();
-    g.text(tr("Устройства вывода"), rect(14., section, 200., 18.), 10.5, true, 0, p.secondary_ink);
+    g.text(tr("Устройства вывода"), rect(14., section, 240., 18.), 13., true, 0, p.ink);
     let count = model.cycle.iter().filter(|value| **value).count();
     g.text(&format!("{}: {}", tr("В цикле"), count),
-        rect(220., section, 110., 18.), 10.5, false, 2, p.secondary_ink);
+        rect(260., section, 110., 18.), 10.5, false, 2, p.secondary_ink);
 
     if model.devices.is_empty() {
         let text = if model.error { tr("Не удалось загрузить список устройств") } else { tr("Подключите наушники или колонки") };
-        g.text(text, rect(14., 104., 316., 40.), 12., false, 1, p.secondary_ink);
+        g.text(text, rect(14., 104., shell::CONTENT, 40.), 12., false, 1, p.secondary_ink);
         return;
     } else {
         for row in 0..model.visible() {
@@ -109,7 +108,7 @@ pub fn draw(g: &Painter, p: &Palette, model: &Model, hover: Option<Action>, focu
             let selected = device.selected;
             let fill = if selected { p.active_fill } else if hover == Some(action) { p.hover } else { p.surface };
             let edge = if selected { p.hover_edge } else { p.line };
-            g.rounded(r, 10., fill, Some(edge));
+            g.rounded(r, 14., fill, Some(edge));
             if focus == Some(action) {
                 g.rounded(rect(r.X + 1., r.Y + 1., r.Width - 2., r.Height - 2.), 9., 0, Some(p.focus));
             }
@@ -128,10 +127,10 @@ pub fn draw(g: &Painter, p: &Palette, model: &Model, hover: Option<Action>, focu
             let name = crate::ui::short_name(&device.name);
             let duplicate = model.devices.iter().any(|d| d.id != device.id && crate::ui::short_name(&d.name) == name);
             let title_y = if subline.is_empty() { 12. } else { 4. };
-            g.text(if duplicate { &device.name } else { name }, rect(r.X + 46., r.Y + title_y, 220., 19.), 12.5, true, 0, p.ink);
+            g.text(if duplicate { &device.name } else { name }, rect(r.X + 46., r.Y + title_y, r.Width - 88., 19.), 12.5, true, 0, p.ink);
             if !subline.is_empty() {
-                g.text(&subline, rect(r.X + 46., r.Y + 23., 220., 15.), 10.5, false, 0,
-                    if selected { p.accent } else { p.secondary_ink });
+                g.text(&subline, rect(r.X + 46., r.Y + 23., r.Width - 88., 15.), 10.5, false, 0,
+                    if selected { p.success } else { p.secondary_ink });
             }
 
             let pin_action = Action::Pin(index);
@@ -157,14 +156,14 @@ pub fn draw(g: &Painter, p: &Palette, model: &Model, hover: Option<Action>, focu
         }
     }
 
-    g.fill(rect(14., MASTER_DIVIDER + model.shift(), 316., 1.), p.line);
+    g.rounded(rect(14., 280. + model.shift(), shell::CONTENT, 48.), 14., p.surface, Some(p.card_edge));
     let mute_action = Action::Mute;
     let muted = model.volume.is_some_and(|volume| volume.muted);
     let mute = model.mute_rect();
     let mute_fill = if hover == Some(mute_action) { p.hover }
-        else if muted { p.active_fill } else { p.surface };
+        else if muted { p.active_fill } else { p.elevated };
     g.rounded(mute, 8., mute_fill, Some(if focus == Some(mute_action) { p.focus } else { p.line }));
-    g.speaker(mute.X + 8., mute.Y + 8., 0.8, if muted { p.accent } else { p.ink }, muted, false);
+    g.speaker(mute.X + 8., mute.Y + 8., 0.8, if muted { p.warning } else { p.ink }, muted, false);
 
     let level = model.volume.map_or(0, |volume| volume.level);
     let accent = if muted { p.secondary_ink } else { p.accent };
@@ -178,25 +177,26 @@ pub fn draw(g: &Painter, p: &Palette, model: &Model, hover: Option<Action>, focu
         g.rounded(model.volume_rect(), 7., 0, Some(p.focus));
     }
     g.text(&model.volume.map_or_else(|| "—".into(), |volume| format!("{}%", volume.level)),
-        rect(266., 294. + model.shift(), 50., 20.), 12., true, 2, p.ink);
+        rect(310., 294. + model.shift(), 50., 20.), 12., true, 2, p.ink);
 
-    g.fill(rect(14., BOTTOM_DIVIDER + model.shift(), 316., 1.), p.line);
+
     let next = model.next.and_then(|index| model.devices.get(index));
     let next_text = match next {
         Some(device) => format!("→ {}", crate::ui::short_name(&device.name)),
         None => tr("Выберите два устройства для переключения").into(),
     };
+    if next.is_some() { g.rounded(model.next_rect(), 11., p.save, Some(p.border)); }
     if hover == Some(Action::Next) {
-        g.rounded(model.next_rect(), 6., p.hover, None);
+        g.rounded(model.next_rect(), 11., p.save_hover, None);
     }
     if focus == Some(Action::Next) {
-        g.rounded(model.next_rect(), 6., 0, Some(p.focus));
+        g.rounded(model.next_rect(), 11., 0, Some(p.focus));
     }
-    g.text(&next_text, if next.is_some() { model.next_rect() } else { rect(14.,340.+model.shift(),316.,26.) }, 11.5, false, 0,
+    g.text(&next_text, if next.is_some() { rect(26., model.next_rect().Y, shell::CONTENT - 130., 32.) } else { rect(14.,340.+model.shift(),shell::CONTENT,26.) }, 11.5, false, 0,
         if next.is_some() { p.accent } else { p.secondary_ink });
 
     if next.is_none() { return; }
     let shortcut = model.shortcut_rect();
-    g.rounded(shortcut, 7., p.elevated, Some(p.line));
+    g.rounded(shortcut, 8., p.surface, Some(p.line));
     g.text(&model.shortcut, shortcut, 10.5, true, 1, p.ink);
 }

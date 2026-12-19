@@ -2,16 +2,16 @@ use alloc::{format, vec::Vec};
 use windows_sys::Win32::Graphics::GdiPlus::RectF;
 use crate::{app_picker::{self, Choice}, gfx::{point, rect, Painter, WHITE}, locale::tr, palette::Palette, profile_ui::{Page, View}, shell, ui::Action};
 
-const COPY: RectF = RectF { X: 14., Y: 292., Width: 316., Height: 26. };
+const COPY: RectF = RectF { X: 14., Y: 292., Width: shell::CONTENT, Height: 26. };
 const BACK: RectF = RectF { X: 14., Y: 9., Width: 26., Height: 26. };
-const SEARCH: RectF = RectF { X: 14., Y: 52., Width: 286., Height: 30. };
-const REFRESH: RectF = RectF { X: 306., Y: 52., Width: 24., Height: 30. };
-const SOURCES: RectF = RectF { X: 14., Y: 90., Width: 316., Height: 30. };
+const SEARCH: RectF = RectF { X: 14., Y: 52., Width: 326., Height: 30. };
+const REFRESH: RectF = RectF { X: 346., Y: 52., Width: 24., Height: 30. };
+const SOURCES: RectF = RectF { X: 14., Y: 90., Width: shell::CONTENT, Height: 30. };
 const LIST_TOP: f32 = 128.;
 const ROW_STEP: f32 = 40.;
 const ROW_HEIGHT: f32 = 34.;
-const FOOTER: RectF = RectF { X: 14., Y: 336., Width: 150., Height: 32. };
-const FOOTER_RIGHT: RectF = RectF { X: 170., Y: 336., Width: 160., Height: 32. };
+const FOOTER: RectF = RectF { X: 14., Y: 336., Width: 175., Height: 32. };
+const FOOTER_RIGHT: RectF = RectF { X: 195., Y: 336., Width: 175., Height: 32. };
 
 fn source_rect(slot: usize) -> RectF {
     RectF { X: SOURCES.X + slot as f32 * (SOURCES.Width + 8.) / 2., Y: SOURCES.Y,
@@ -44,7 +44,7 @@ pub fn controls(v: &View) -> Vec<(Action, RectF)> {
     controls.push((Action::ProfileAppSource(false), source_rect(0)));
     controls.push((Action::ProfileAppSource(true), source_rect(1)));
     for row in 0..rows(v) {
-        let r = RectF { X: 14., Y: LIST_TOP + row as f32 * ROW_STEP, Width: 316., Height: ROW_HEIGHT };
+        let r = RectF { X: 14., Y: LIST_TOP + row as f32 * ROW_STEP, Width: shell::CONTENT, Height: ROW_HEIGHT };
         controls.push((Action::ProfileAppPick(v.start + row), r));
     }
     if v.page==Page::PickApps { controls.push((Action::ProfileCopyMixer,COPY)); }
@@ -55,7 +55,7 @@ pub fn controls(v: &View) -> Vec<(Action, RectF)> {
 
 pub fn draw(g: &Painter, p: &Palette, v: &View, hover: Option<Action>, focus: Option<Action>) {
     g.use_panel_typography();
-    g.rounded(rect(0.5, 0.5, (shell::WIDTH - 1) as f32, (shell::HEIGHT - 1) as f32), 15., p.background, Some(p.line));
+    g.rounded(rect(0.5, 0.5, (shell::WIDTH - 1) as f32, (shell::HEIGHT - 1) as f32), 21., p.background, Some(p.line));
 
     if hover == Some(Action::ProfileBack) { g.rounded(BACK, 7., p.hover, None); }
     if focus == Some(Action::ProfileBack) { g.rounded(BACK, 7., 0, Some(p.focus)); }
@@ -64,7 +64,7 @@ pub fn draw(g: &Painter, p: &Palette, v: &View, hover: Option<Action>, focus: Op
     g.stroke(&[point(16., 22.), point(19., 25.5)], 1.5, p.ink);
     g.text(if v.page == Page::TriggerPicker { tr("Приложение для профиля") } else { tr("Выбрать приложения") },
         RectF { X: 48., Y: 9., Width: 280., Height: 26. }, 13., true, 0, p.ink);
-    g.fill(RectF { X: 14., Y: 44., Width: 316., Height: 1. }, p.line);
+    g.fill(RectF { X: 14., Y: 44., Width: shell::CONTENT, Height: 1. }, p.line);
 
     g.rounded(SEARCH, 7., if hover == Some(Action::ProfileQuery) { p.hover } else { p.elevated }, None);
     if focus == Some(Action::ProfileQuery) { g.rounded(SEARCH, 7., 0, Some(p.focus)); }
@@ -83,14 +83,12 @@ pub fn draw(g: &Painter, p: &Palette, v: &View, hover: Option<Action>, focus: Op
         g.text("↻", REFRESH, 13., true, 1, p.secondary_ink);
     }
 
-    g.rounded(SOURCES, 7., p.elevated, None);
+    g.rounded(SOURCES, 10., p.elevated, None);
     for (slot, popular) in [(0usize, false), (1usize, true)] {
         let r = source_rect(slot);
         let active = v.show_popular == popular;
         let action = Action::ProfileAppSource(popular);
-        if active { g.rounded(RectF { X: r.X + 1., Y: r.Y + 1., Width: r.Width - 2., Height: r.Height - 2. }, 6., p.surface, Some(p.line)); }
-        else if hover == Some(action) { g.rounded(RectF { X: r.X + 1., Y: r.Y + 1., Width: r.Width - 2., Height: r.Height - 2. }, 6., p.hover, None); }
-        if focus == Some(action) { g.rounded(r, 7., 0, Some(p.focus)); }
+        shell::segment(g, p, r, active, hover == Some(action), focus == Some(action));
         g.text(if popular { tr("Популярные") } else { tr("Запущенные") }, r, 10.5, true, 1,
             if active { p.ink } else { p.secondary_ink });
     }
@@ -98,12 +96,12 @@ pub fn draw(g: &Painter, p: &Palette, v: &View, hover: Option<Action>, focus: Op
     if v.choices.is_empty() {
         let message = if !v.query.trim().is_empty() { tr("Ничего не найдено") }
             else { tr("Запустите приложение или укажите его файл .exe.") };
-        g.text(message, RectF { X: 14., Y: 170., Width: 316., Height: 34. }, 11.5, false, 1, p.secondary_ink);
+        g.text(message, RectF { X: 14., Y: 170., Width: shell::CONTENT, Height: 34. }, 11.5, false, 1, p.secondary_ink);
     } else {
         for row in 0..rows(v) {
             let index = v.start + row;
             let choice = &v.choices[index];
-            let r = RectF { X: 14., Y: LIST_TOP + row as f32 * ROW_STEP, Width: 316., Height: ROW_HEIGHT };
+            let r = RectF { X: 14., Y: LIST_TOP + row as f32 * ROW_STEP, Width: shell::CONTENT, Height: ROW_HEIGHT };
             let action = Action::ProfileAppPick(index);
             if hover == Some(action) { g.rounded(r, 7., p.hover, None); }
             if focus == Some(action) { g.rounded(r, 7., 0, Some(p.focus)); }
@@ -123,7 +121,7 @@ pub fn draw(g: &Painter, p: &Palette, v: &View, hover: Option<Action>, focus: Op
     }
 
     if !v.error.is_empty() {
-        g.text(v.error, RectF { X: 14., Y: 322., Width: 316., Height: 12. }, 9., false, 0, p.danger);
+        g.text(v.error, RectF { X: 14., Y: 322., Width: shell::CONTENT, Height: 12. }, 9., false, 0, p.danger);
     }
     if v.page==Page::PickApps {
         let copy = Action::ProfileCopyMixer;
@@ -139,5 +137,5 @@ pub fn draw(g: &Painter, p: &Palette, v: &View, hover: Option<Action>, focus: Op
     if focus == Some(right) { g.rounded(FOOTER_RIGHT, 8., 0, Some(p.focus)); }
     let done = format!("{} · {}",tr("Готово"),v.draft.map_or(0,|d| d.apps.len()));
     g.text(if v.page == Page::TriggerPicker { tr("Только вручную") } else { &done },
-        FOOTER_RIGHT, 10.5, true, 1, WHITE);
+        FOOTER_RIGHT, 10.5, true, 1, p.ink);
 }

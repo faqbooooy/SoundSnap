@@ -2,7 +2,7 @@ use alloc::{format, vec::Vec};
 use windows_sys::Win32::Graphics::GdiPlus::RectF;
 use crate::{gfx::{rect, Painter}, locale::tr, palette::Palette, profile_ui::View, shell, ui::{Action, draw_output_icon}};
 
-const TOOLBAR: RectF = RectF { X: 14., Y: 52., Width: 316., Height: 24. };
+const TOOLBAR: RectF = RectF { X: 14., Y: 52., Width: shell::CONTENT, Height: 24. };
 const ROW_HEIGHT: f32 = 52.;
 const ROW_STEP: f32 = 58.;
 
@@ -11,12 +11,12 @@ pub fn height(v: &View) -> i32 {
 }
 fn toolbar_top(_: &View) -> f32 { 52. }
 fn new_rect(v: &View) -> RectF {
-    if v.list.is_empty() { rect(86.,155.,172.,34.) } else { rect(248.,50.,82.,28.) }
+    if v.list.is_empty() { rect(106.,155.,172.,34.) } else { rect(272.,50.,98.,28.) }
 }
 fn list_top(_: &View) -> f32 { 84. }
 fn rows(_: &View) -> usize { 5 }
 fn row_rect(v: &View, row: usize) -> RectF {
-    rect(14., list_top(v) + row as f32 * ROW_STEP, 316., ROW_HEIGHT)
+    rect(14., list_top(v) + row as f32 * ROW_STEP, shell::CONTENT, ROW_HEIGHT)
 }
 fn visible(v: &View) -> usize { rows(v).min(v.list.len().saturating_sub(v.start)) }
 
@@ -38,7 +38,7 @@ pub fn controls(v: &View) -> Vec<(Action, RectF)> {
 
 pub fn draw(g: &Painter, p: &Palette, v: &View, hover: Option<Action>, focus: Option<Action>) {
     g.use_panel_typography();
-    g.rounded(rect(0.5, 0.5, (shell::WIDTH - 1) as f32, (height(v) - 1) as f32), 15., p.background, Some(p.line));
+    g.rounded(rect(0.5, 0.5, (shell::WIDTH - 1) as f32, (height(v) - 1) as f32), 21., p.background, Some(p.line));
     shell::draw(g, p, Some(shell::Tab::Profiles), hover, focus);
 
     let toolbar_y = toolbar_top(v);
@@ -48,13 +48,13 @@ pub fn draw(g: &Painter, p: &Palette, v: &View, hover: Option<Action>, focus: Op
         let empty = v.list.is_empty();
         g.rounded(new, 8., if empty { p.save } else if hover==Some(Action::ProfileCapture) { p.hover } else { p.elevated },
             (focus==Some(Action::ProfileCapture)).then_some(p.focus));
-        g.text(if empty {tr("Создать профиль")} else {tr("+ Новый")},new,11.5,true,1,if empty {crate::gfx::WHITE} else {p.accent});
+        g.text(if empty {tr("Создать профиль")} else {tr("+ Новый")},new,11.5,true,1,p.ink);
     }
 
     if v.list.is_empty() {
         let text = if v.storage_failed && !v.error.is_empty() { v.error }
             else { tr("Сохраните громкость и устройства в профиле.") };
-        g.text(text, rect(14., 92., 316., 40.), 11.5, false, 1, p.secondary_ink);
+        g.text(text, rect(14., 92., shell::CONTENT, 40.), 11.5, false, 1, p.secondary_ink);
     } else {
         for row in 0..visible(v) {
             let index = v.start + row;
@@ -63,7 +63,7 @@ pub fn draw(g: &Painter, p: &Palette, v: &View, hover: Option<Action>, focus: Op
             let active = v.selected == Some(index);
             let action = if active { Action::ProfileDeactivate } else { Action::ProfileApply(index) };
             let hovered = hover == Some(action);
-            g.rounded(r, 10., if active { p.active_fill } else if hovered { p.hover } else { p.surface },
+            g.rounded(r, 14., if active { p.active_fill } else if hovered { p.hover } else { p.surface },
                 Some(if active { p.hover_edge } else { p.line }));
             if focus == Some(action) { g.rounded(rect(r.X + 1., r.Y + 1., r.Width - 2., r.Height - 2.), 9., 0, Some(p.focus)); }
 
@@ -106,7 +106,7 @@ pub fn draw(g: &Painter, p: &Palette, v: &View, hover: Option<Action>, focus: Op
             g.rounded(rect(shell::WIDTH as f32 - 7., y, 3., thumb), 1.5, p.secondary_ink, None);
         }
         if !v.error.is_empty() {
-            g.text(v.error, rect(14., height(v) as f32 - 24., 316., 20.), 9., false, 0, p.danger);
+            g.text(v.error, rect(14., height(v) as f32 - 24., shell::CONTENT, 20.), 9., false, 0, p.danger);
         }
     }
 }

@@ -5,8 +5,8 @@ use windows_sys::Win32::Graphics::GdiPlus::RectF;
 
 pub const PANEL_WIDTH: i32 = 326;
 
-const TRACK_LEFT: f32 = 56.;
-const TRACK_WIDTH: f32 = 200.;
+pub const TRACK_LEFT: f32 = 68.;
+pub const TRACK_WIDTH: f32 = crate::shell::CONTENT - 124.;
 pub const TOAST_WIDTH: i32 = 272;
 pub const TOAST_HEIGHT: i32 = 52;
 pub const MENU_WIDTH: i32 = 192;

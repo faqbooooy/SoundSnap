@@ -112,7 +112,7 @@ impl ProfileState {
     pub fn mixer_slider_level(&self, action: Action, x: f32) -> i32 {
         if let Action::AppVolume(index) = action {
             if let Some(item) = self.mixer_items.get(index) {
-                let (left, width) = if item.is_child { (44., 238.) } else { (24., 258.) };
+                let (left, width) = crate::mixer_ui::track(item.is_child);
                 return ((x - left) * 100. / width + 0.5).clamp(0., 100.) as i32;
             }
         }

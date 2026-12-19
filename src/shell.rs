@@ -3,14 +3,15 @@ use crate::{gfx::{Painter, rect}, locale::tr, palette::Palette, ui::Action};
 
 // Keep layout and input in the same logical coordinates at every monitor DPI.
 pub const ZOOM: f32 = 1.08;
-pub const WIDTH: i32 = 344;
+pub const WIDTH: i32 = 384;
+pub const CONTENT: f32 = WIDTH as f32 - 28.;
 pub const HEIGHT: i32 = 380;
-pub const HEADER: f32 = 44.;
+
 const TAB_X: f32 = 14.;
 const TAB_Y: f32 = 6.;
-const TAB_W: f32 = 82.;
+const TAB_W: f32 = (CONTENT - 40.) / 3.;
 const TAB_H: f32 = 32.;
-const GEAR_X: f32 = 298.;
+const GEAR_X: f32 = WIDTH as f32 - 14. - GEAR_SIZE;
 const GEAR_SIZE: f32 = 32.;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -48,30 +49,31 @@ pub fn controls(active: Option<Tab>) -> [(Action, RectF); 4] {
 pub fn draw(g: &Painter, p: &Palette, active: Option<Tab>, hover: Option<Action>, focus: Option<Action>) {
     if active.is_some() {
         let segment = rect(TAB_X, TAB_Y, TAB_W * 3., TAB_H);
-        g.rounded(segment, 8., p.elevated, None);
+        g.rounded(segment, 12., p.elevated, Some(p.border));
         for tab in Tab::ALL {
             let action = Action::Tab(tab);
             let r = tab.rect();
-            if active == Some(tab) {
-                g.rounded(rect(r.X + 1., r.Y + 1., r.Width - 2., r.Height - 2.), 7., p.surface, Some(p.hover_edge));
-            } else if hover == Some(action) {
-                g.rounded(rect(r.X + 1., r.Y + 1., r.Width - 2., r.Height - 2.), 7., p.hover, None);
-            }
-            if focus == Some(action) {
-                g.rounded(rect(r.X + 1., r.Y + 1., r.Width - 2., r.Height - 2.), 7., 0, Some(p.focus));
-            }
+            self::segment(g, p, r, active == Some(tab), hover == Some(action), focus == Some(action));
             g.text(tab.label(), r, 12.5, true, 1, if active == Some(tab) { p.ink } else { p.secondary_ink });
         }
     }
     let gear = gear_rect();
+    g.rounded(gear, 11., p.surface, Some(p.card_edge));
     if hover == Some(Action::Settings) {
-        g.rounded(gear, 8., p.hover, None);
+        g.rounded(gear, 11., p.hover, None);
     }
     if focus == Some(Action::Settings) {
-        g.rounded(gear, 8., 0, Some(p.focus));
+        g.rounded(gear, 11., 0, Some(p.focus));
     }
     g.gear(gear.X + 7., gear.Y + 6., 0.75, p.ink);
-    g.fill(rect(14., HEADER, (WIDTH - 28) as f32, 1.), p.line);
+
+}
+
+pub fn segment(g: &Painter, p: &Palette, r: RectF, active: bool, hover: bool, focus: bool) {
+    let inner = rect(r.X + 2., r.Y + 2., r.Width - 4., r.Height - 4.);
+    let fill = if active { p.selected } else if hover { p.hover } else { 0 };
+    let edge = if focus { Some(p.focus) } else if active { Some(p.hover_edge) } else { None };
+    g.rounded(inner, 9., fill, edge);
 }
 
 pub fn menu_scrollbar(g: &Painter, p: &Palette, menu: RectF, count: usize, start: usize, pinned: bool) {

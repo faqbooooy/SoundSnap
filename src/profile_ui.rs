@@ -169,7 +169,8 @@ impl View<'_> {
 pub fn slider_level(page: Page, action: Action, x: f32) -> i32 {
     let (left, width) = match (page, action) {
         (Page::Mixer, Action::MixerMaster) => (MIXER_MASTER_LEFT, MIXER_MASTER_WIDTH),
-        (Page::Mixer, Action::AppVolume(_)) => (24., 258.),
+        (Page::Mixer, Action::AppVolume(_)) => crate::mixer_ui::track(false),
+        (Page::Edit, _) => (crate::editor_ui::TRACK_LEFT, crate::editor_ui::TRACK_WIDTH),
         _ => (SLIDER_LEFT, SLIDER_WIDTH),
     };
     ((x - left) * 100. / width + 0.5).clamp(0., 100.) as i32

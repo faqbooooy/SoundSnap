@@ -17,33 +17,33 @@ Download **SoundSnap.exe** from the [latest release](https://github.com/faqboooo
 | Left-click the tray icon | Switch to the next output in your quick-switch list |
 | `Ctrl + Alt + F9` | Switch outputs with the default shortcut. You can change it in Settings |
 | Hover over the tray icon | Show the current output |
-| Scroll while hovering | Show the volume ring and adjust the level |
+| Scroll while hovering | Adjust the volume and show the level as a percentage |
 | Middle-click the tray icon | Mute or unmute the current output |
-| Right-click → **Open** | Open the device and volume panel |
+| Right-click → **Output devices** | Open the device and volume panel |
 
 After switching outputs or changing the volume, the tray notification stays visible for about 1.5 seconds even if the pointer leaves the icon.
 
-The main panel shows the active output and the next one in the cycle. Open **All devices** to select any connected output manually, or use **Edit list** to choose which devices the tray click and shortcut cycle through. Changes are saved immediately.
+In **Output**, click a device to use it immediately. Check the devices you want to cycle through with the tray icon or keyboard shortcut. Unchecked devices remain available for manual selection. The bottom button shows the next output and your shortcut.
 
 SoundSnap remembers the volume for each output. When switching through the app, it applies the saved level to the destination before routing audio there. If the level cannot be applied, SoundSnap keeps the current output.
 
 ## Mixer and audio profiles
 
-Open **Mixer** from the main panel or the tray menu to adjust or mute individual audio sessions. By default it follows the Windows output. Click **Output** in the mixer to view sessions on another connected device. Apps such as Discord can have more than one session, so they may have separate sliders.
+Open **Mixer** from the panel or tray menu. Select an output at the top, then search for an app to adjust its volume or mute it. Expand a group to adjust individual sessions. Choose **Save as profile** to keep the mix.
 
-Choose **Profiles → New profile** to start with your current output and master volume. Click a profile tile to activate it or use the pencil to edit. **Apply now** previews the profile without saving it.
+Open **Profiles** and choose **Create profile** or **+ New**. Click a profile to activate it or use the pencil to edit it. Use **Test profile** to try your changes before saving.
 
-The editor has four sections: primary output, applications, disconnection, and activation. Use **Running**, **Popular**, or **Choose EXE** to add an app. **Popular** checks your PC for a matching executable. Use **Copy mixer levels** to import current volume and mute states. Set separate volume limits for your primary and backup outputs, or mute audio if the primary device disconnects.
+Under **Sound**, choose an output, set the volume and its limit, and decide what happens if the device disconnects. Under **Apps**, click **Add apps** to choose running or popular apps, browse for an EXE, or use **Copy from mixer**.
 
-In **Profile activation**, you can set a keyboard shortcut or choose an app from the same picker to activate the profile while it runs. You can require the primary output to be connected. When multiple rules match, the profile with the highest priority wins. Enable **Restore previous audio** to return to your previous output and levels when the last applicable rule ends. Manually switching outputs or profiles overrides automation for apps already running.
+Under **Automation**, assign a shortcut or choose an app that activates the profile while running. If several rules match, the highest priority wins. Enable **Restore sound after closing** to restore the previous output and levels when the last matching rule ends.
 
 Profile rules apply at the app level. If an app has multiple audio sessions, the profile applies the same level to all of them.
 
 ## Settings and updates
 
-SoundSnap follows the Windows display language by default. It uses Russian for Russian Windows and English for other display languages. To override it, click **RUS** or **ENG** at the top of **Settings**. Changes apply immediately.
+Click the gear to open **Settings**. Choose English, Russian, or automatic language selection. Automatic mode uses Russian for Russian Windows and English otherwise.
 
-Settings include light, dark, and system themes, a custom keyboard shortcut, and optional startup with Windows. Preferences and profiles are stored in `settings.json` and `profiles.dat` under `%APPDATA%\SoftAudioSwitch`. Device choices and volume levels are stored in the current user's Windows registry. Moving the EXE to another PC does not transfer these settings.
+Settings include light, dark, and system themes, separate shortcuts for switching outputs and muting audio, and optional startup with Windows. Preferences and profiles are stored in `settings.json` and `profiles.dat` under `%APPDATA%\SoftAudioSwitch`. Device choices and volume levels are stored in the current user's Windows registry. Moving the EXE to another PC does not transfer these settings.
 
 To update, select **Exit** from the tray menu and replace the EXE in the same folder. If startup is enabled and you want to move the EXE, turn startup off before moving it and re-enable it from the new location.
 

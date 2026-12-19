@@ -1,17 +1,17 @@
 use alloc::{string::String, vec::Vec};
 use windows_sys::Win32::Graphics::GdiPlus::RectF;
-use crate::{gfx::{point, rect, Painter, WHITE}, locale::{tr, Language}, palette::Palette, shell, ui::{Action, SettingsView, MODES}};
+use crate::{gfx::{point, rect, Painter}, locale::{tr, Language}, palette::Palette, shell, ui::{Action, SettingsView, MODES}};
 
 const BACK: RectF = RectF { X: 14., Y: 9., Width: 26., Height: 26. };
-const CYCLE: RectF = RectF { X: 14., Y: 72., Width: 316., Height: 38. };
-const MUTE: RectF = RectF { X: 14., Y: 118., Width: 316., Height: 38. };
-const THEME: RectF = RectF { X: 14., Y: 186., Width: 312., Height: 30. };
-const LANGUAGE: RectF = RectF { X: 14., Y: 240., Width: 312., Height: 30. };
-const STARTUP: RectF = RectF { X: 14., Y: 292., Width: 316., Height: 28. };
+const CYCLE: RectF = RectF { X: 14., Y: 72., Width: shell::CONTENT, Height: 38. };
+const MUTE: RectF = RectF { X: 14., Y: 118., Width: shell::CONTENT, Height: 38. };
+const THEME: RectF = RectF { X: 14., Y: 186., Width: shell::CONTENT, Height: 30. };
+const LANGUAGE: RectF = RectF { X: 14., Y: 240., Width: shell::CONTENT, Height: 30. };
+const STARTUP: RectF = RectF { X: 14., Y: 292., Width: shell::CONTENT, Height: 28. };
 
 fn segment_rect(segment: RectF, slot: usize) -> RectF {
-    RectF { X: segment.X + slot as f32 * (segment.Width + 4.) / 3., Y: segment.Y,
-        Width: (segment.Width - 8.) / 3., Height: segment.Height }
+    RectF { X: segment.X + slot as f32 * segment.Width / 3., Y: segment.Y,
+        Width: segment.Width / 3., Height: segment.Height }
 }
 
 pub fn controls(form: &SettingsView) -> Vec<(Action, RectF)> {
@@ -37,7 +37,7 @@ fn shortcut_label(form: &SettingsView, cycle: bool) -> String {
 }
 
 fn draw_shortcut(g: &Painter, p: &Palette, r: RectF, title: &str, value: &str, capturing: bool, hover: bool, focus: bool) {
-    g.rounded(r, 8., if hover { p.hover } else { p.surface },
+    g.rounded(r, 12., if hover { p.hover } else { p.surface },
         Some(if capturing || focus { p.focus } else { p.line }));
     g.text(title, RectF { X: r.X + 12., Y: r.Y + 3., Width: r.Width - 24., Height: 14. }, 9.5, true, 0, p.secondary_ink);
     g.text(value, RectF { X: r.X + 12., Y: r.Y + 17., Width: r.Width - 24., Height: 18. }, 11.5, true, 0,
@@ -45,20 +45,18 @@ fn draw_shortcut(g: &Painter, p: &Palette, r: RectF, title: &str, value: &str, c
 }
 
 fn draw_segment(g: &Painter, p: &Palette, segment: RectF, labels: &[&str], selected: usize, hover: Option<Action>, focus: Option<Action>, actions: &[Action]) {
-    g.rounded(segment, 7., p.elevated, None);
+    g.rounded(segment, 10., p.elevated, None);
     for slot in 0..labels.len() {
         let r = segment_rect(segment, slot);
         let active = slot == selected;
-        if active { g.rounded(RectF { X: r.X + 1., Y: r.Y + 1., Width: r.Width - 2., Height: r.Height - 2. }, 6., p.primary, None); }
-        else if hover == Some(actions[slot]) { g.rounded(RectF { X: r.X + 1., Y: r.Y + 1., Width: r.Width - 2., Height: r.Height - 2. }, 6., p.hover, None); }
-        if focus == Some(actions[slot]) { g.rounded(RectF { X: r.X + 1., Y: r.Y + 1., Width: r.Width - 2., Height: r.Height - 2. }, 6., 0, Some(p.focus)); }
-        g.text(labels[slot], r, 10.5, true, 1, if active { WHITE } else { p.ink });
+        shell::segment(g, p, r, active, hover == Some(actions[slot]), focus == Some(actions[slot]));
+        g.text(labels[slot], r, 10.5, true, 1, if active { p.ink } else { p.secondary_ink });
     }
 }
 
 pub fn draw(g: &Painter, p: &Palette, form: &SettingsView, hover: Option<Action>, focus: Option<Action>) {
     g.use_panel_typography();
-    g.rounded(rect(0.5, 0.5, (shell::WIDTH - 1) as f32, (shell::HEIGHT - 1) as f32), 15., p.background, Some(p.line));
+    g.rounded(rect(0.5, 0.5, (shell::WIDTH - 1) as f32, (shell::HEIGHT - 1) as f32), 21., p.background, Some(p.line));
 
     if hover == Some(Action::Back) { g.rounded(BACK, 7., p.hover, None); }
     if focus == Some(Action::Back) { g.rounded(BACK, 7., 0, Some(p.focus)); }
@@ -66,35 +64,34 @@ pub fn draw(g: &Painter, p: &Palette, form: &SettingsView, hover: Option<Action>
     g.stroke(&[point(16., 22.), point(19., 18.5)], 1.5, p.ink);
     g.stroke(&[point(16., 22.), point(19., 25.5)], 1.5, p.ink);
     g.text(tr("Настройки"), RectF { X: 48., Y: 9., Width: 160., Height: 26. }, 13., true, 0, p.ink);
-    g.fill(RectF { X: 14., Y: 44., Width: 316., Height: 1. }, p.line);
+    g.fill(RectF { X: 14., Y: 44., Width: shell::CONTENT, Height: 1. }, p.line);
 
-    g.text(tr("ГОРЯЧИЕ КЛАВИШИ"), RectF { X: 14., Y: 50., Width: 316., Height: 14. }, 9., true, 0, p.secondary_ink);
+    g.text(tr("ГОРЯЧИЕ КЛАВИШИ"), RectF { X: 14., Y: 50., Width: shell::CONTENT, Height: 14. }, 9., true, 0, p.secondary_ink);
     draw_shortcut(g, p, CYCLE, tr("Переключение выхода"), &shortcut_label(form, true), form.capture,
         hover == Some(Action::Shortcut), focus == Some(Action::Shortcut));
     draw_shortcut(g, p, MUTE, tr("Вкл./выкл. звук"), &shortcut_label(form, false), form.capture_mute,
         hover == Some(Action::MuteShortcut), focus == Some(Action::MuteShortcut));
 
-    g.text(tr("ТЕМА ОФОРМЛЕНИЯ"), RectF { X: 14., Y: 164., Width: 316., Height: 14. }, 9., true, 0, p.secondary_ink);
+    g.text(tr("ТЕМА ОФОРМЛЕНИЯ"), RectF { X: 14., Y: 164., Width: shell::CONTENT, Height: 14. }, 9., true, 0, p.secondary_ink);
     let theme_labels = [tr("Светлая"), tr("Тёмная"), tr("Система")];
     let theme_actions = [Action::Theme(0), Action::Theme(1), Action::Theme(2)];
     let theme_selected = MODES.iter().position(|mode| *mode == form.theme).unwrap_or(2);
     draw_segment(g, p, THEME, &theme_labels, theme_selected, hover, focus, &theme_actions);
 
-    g.text(tr("ЯЗЫК ИНТЕРФЕЙСА"), RectF { X: 14., Y: 218., Width: 316., Height: 14. }, 9., true, 0, p.secondary_ink);
+    g.text(tr("ЯЗЫК ИНТЕРФЕЙСА"), RectF { X: 14., Y: 218., Width: shell::CONTENT, Height: 14. }, 9., true, 0, p.secondary_ink);
     let language_labels = [tr("Авто"), tr("Русский"), "English"];
     let language_actions = [Action::Language(Language::System), Action::Language(Language::Russian), Action::Language(Language::English)];
     let language_selected = match form.language { Language::System => 0, Language::Russian => 1, Language::English => 2 };
     draw_segment(g, p, LANGUAGE, &language_labels, language_selected, hover, focus, &language_actions);
 
-    if hover == Some(Action::Startup) { g.rounded(STARTUP, 7., p.hover, None); }
-    g.rounded(RectF { X: STARTUP.X + 1., Y: STARTUP.Y + 4., Width: 18., Height: 18. }, 4.,
-        if form.startup { p.primary } else { p.surface }, Some(if form.startup { p.primary } else { p.secondary_ink }));
-    if form.startup { g.text("✓", RectF { X: STARTUP.X + 1., Y: STARTUP.Y + 4., Width: 18., Height: 18. }, 11., true, 1, WHITE); }
-    g.text(tr("Запускать вместе с Windows"), RectF { X: STARTUP.X + 28., Y: STARTUP.Y, Width: 270., Height: STARTUP.Height },
-        11., false, 0, p.ink);
+    g.rounded(STARTUP, 10., if hover == Some(Action::Startup) { p.hover } else { p.surface }, Some(p.card_edge));
+    let x = STARTUP.X + STARTUP.Width - 44.;
+    g.rounded(rect(x, STARTUP.Y + 4., 36., 20.), 10., if form.startup { p.success } else { p.volume_track }, None);
+    g.circle(rect(x + if form.startup { 18. } else { 2. }, STARTUP.Y + 6., 16., 16.), p.thumb);
+    g.text(tr("Запускать вместе с Windows"), rect(26., STARTUP.Y, STARTUP.Width - 64., STARTUP.Height), 11.5, true, 0, p.ink);
     if focus == Some(Action::Startup) { g.rounded(STARTUP, 7., 0, Some(p.focus)); }
 
     if !form.feedback.is_empty() {
-        g.text(crate::locale::tr(form.feedback), RectF { X: 14., Y: 332., Width: 316., Height: 32. }, 11., false, 0, if form.feedback == "Изменения сохранены" { p.success } else { p.secondary_ink });
+        g.text(crate::locale::tr(form.feedback), RectF { X: 14., Y: 332., Width: shell::CONTENT, Height: 32. }, 11., false, 0, if form.feedback == "Изменения сохранены" { p.success } else { p.secondary_ink });
     }
 }
