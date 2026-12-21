@@ -362,6 +362,7 @@ impl App {
             Language(crate::locale::Language::Russian) => tr("Русский"),
             Language(crate::locale::Language::English) => "English",
             Startup => tr("Запускать при входе в Windows"),
+            TrayHover => tr("Подсказка при наведении в трее"),
             Cancel => tr("Отмена"),
             Save => tr("Сохранить"),
             Open => tr("Устройства вывода"),
@@ -439,6 +440,7 @@ impl App {
         let name = group_name.map_or_else(|| label.into(), |name| format!("{label} · {name}"));
         let checked = match action {
             Startup => self.form.as_ref().map(|form| form.startup),
+            TrayHover => self.form.as_ref().map(|form| form.tray_hover),
             Device(index) if self.editing_devices => self.excluded.get(index).map(|excluded| !excluded),
             Mute | MixerMasterMute => self.volume.map(|volume| volume.muted),
             OtherDevices => Some(self.other_expanded),

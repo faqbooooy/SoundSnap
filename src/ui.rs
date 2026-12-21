@@ -11,16 +11,14 @@ pub const TOAST_WIDTH: i32 = 272;
 pub const TOAST_HEIGHT: i32 = 52;
 pub const MENU_WIDTH: i32 = 192;
 pub const MENU_HEIGHT: i32 = 160;
-pub const TRAY_VOLUME_WIDTH: i32 = 240;
-pub const TRAY_VOLUME_HEIGHT: i32 = 34;
-pub const TRAY_DEVICE_HEIGHT: i32 = 34;
+pub const TRAY_HEIGHT: i32 = 34;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[allow(dead_code)]
 pub enum Action {
     Tab(crate::shell::Tab), Pin(usize), Next,
     Device(usize), QuickDevice(usize), EditDevices, OtherDevices, Volume, Mute, Close, Settings, Back,
-    Shortcut, MuteShortcut, Theme(u8), Language(Language), Startup, Cancel, Save, Open, Exit,
+    Shortcut, MuteShortcut, Theme(u8), Language(Language), Startup, TrayHover, Cancel, Save, Open, Exit,
     Profiles, Mixer, ProfileBack, ProfileDone, ProfileCancelSelection, ProfileCapture, ProfileApply(usize), ProfileEdit(usize),
     MixerOutputs, MixerOutputPick(usize), MixerMenuClose,
     MixerSaveQuery, MixerSaveConfirm, MixerSaveCancel,
@@ -102,6 +100,7 @@ pub struct SettingsView {
     pub shortcut: Shortcut,
     pub mute_shortcut: Shortcut,
     pub startup: bool,
+    pub tray_hover: bool,
     pub capture: bool,
     pub capture_mute: bool,
     pub feedback: &'static str,
@@ -142,24 +141,37 @@ pub fn short_name(name: &str) -> &str {
     name
 }
 
-pub fn tray_device_width(name: &str) -> i32 {
-    (name.chars().count() as i32 * 7 + 52).clamp(TRAY_VOLUME_WIDTH, 420)
+fn tray_name(name: &str) -> &str {
+    let model = short_name(name);
+    model.strip_suffix(" Gaming Headset").filter(|s| !s.is_empty()).unwrap_or(model)
 }
 
-pub fn tray_device(g: &Painter, p: &Palette, name: &str, width: f32) {
-    g.use_panel_typography();
-    let h = TRAY_DEVICE_HEIGHT as f32;
-    g.rounded(rect(0.5, 0.5, width - 1., h - 1.), 14., p.surface, Some(p.line));
-    OutputIcon::from_name(name).draw(g, 10., (h - 24. * 0.7) / 2., 0.7, p.ink);
-    g.text(name, rect(34., 0., width - 44., h), 12., true, 0, p.ink);
+fn tray_status_width(volume: Option<Volume>) -> i32 {
+    if volume.is_some_and(|v| v.muted) { 68 } else { 36 }
 }
 
-pub fn tray_volume(g: &Painter, p: &Palette, volume: Volume, name: &str, w: f32) {
-    let h = TRAY_VOLUME_HEIGHT as f32;
-    let muted = volume.muted;
+pub fn tray_width(name: &str, volume: Option<Volume>) -> i32 {
+    (tray_name(name).chars().count() as i32 * 7 + 56 + tray_status_width(volume)).clamp(170, 340)
+}
+
+pub fn tray_popup(g: &Painter, p: &Palette, name: &str, volume: Option<Volume>, adjusting: bool, w: f32) {
     g.use_panel_typography();
-    g.rounded(rect(0.5, 0.5, w - 1., h - 1.), 14., p.surface, Some(p.line));
-    g.speaker(10., 9., 0.7, if muted { p.danger } else { p.accent }, muted, false);
-    g.text(short_name(name), rect(34., 0., w - 85., h), 11.5, true, 0, p.ink);
-    g.text(&format!("{}%",volume.level), rect(w-49.,0.,39.,h),12.,true,2,p.ink);
+    let h = TRAY_HEIGHT as f32;
+    let status = tray_status_width(volume) as f32;
+    let level = match volume {
+        Some(v) if v.muted => tr("Без звука").into(),
+        Some(v) => format!("{}%", v.level),
+        None => "—".into(),
+    };
+    g.rounded(rect(0.5, 0.5, w - 1., h - 1.), 9., p.surface, Some(p.line));
+    OutputIcon::from_name(name).draw(g, 10., (h - 16.8) / 2., 0.7, p.ink);
+    g.text(tray_name(name), rect(34., 0., w - 50. - status, h), 12., true, 0, p.ink);
+    g.text(&level, rect(w - 10. - status, 0., status, h), 12., true, 2, p.secondary_ink);
+    if let Some(v) = volume.filter(|_| adjusting) {
+        let width = w - 22.;
+        g.rounded(rect(11., h - 5., width, 2.), 1., p.volume_track, None);
+        if !v.muted && v.level > 0 {
+            g.rounded(rect(11., h - 5., width * v.level as f32 / 100., 2.), 1., p.tray_level, None);
+        }
+    }
 }

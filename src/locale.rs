@@ -283,6 +283,7 @@ pub fn tr(text: &str) -> &str {
         "Автосохранение" => "Autosave",
         "ГОРЯЧИЕ КЛАВИШИ" => "HOTKEYS",
         "Запускать вместе с Windows" => "Launch with Windows",
+        "Подсказка при наведении в трее" => "Show tooltip on tray hover",
         "Переключение выхода" => "Output switching",
         "Русский" => "Russian",
         "Система" => "System",

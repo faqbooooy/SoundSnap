@@ -146,9 +146,13 @@ impl Surface {
             AlphaFormat: AC_SRC_ALPHA as u8 };
         unsafe { UpdateLayeredWindow(window, null_mut(), &position, &size, self.dc, &source, 0, &blend, ULW_ALPHA) != 0 }
     }
-    pub fn rounded_alpha(&self) -> bool {
+    pub fn rounded_alpha(&self) -> bool { self.rounded_alpha_at(3) }
+    pub fn rounded_alpha_at(&self, inset: i32) -> bool {
+        if self.height <= 10 || !(0..self.width.min(self.height)).contains(&inset) { return false; }
         let alpha = |x, y| unsafe { *self.pixels.add(((y * self.width + x) * 4 + 3) as usize) };
-        [(3,3),(self.width-4,3),(3,self.height-4),(self.width-4,self.height-4)]
+        let right = self.width - inset - 1;
+        let bottom = self.height - inset - 1;
+        [(inset, inset), (right, inset), (inset, bottom), (right, bottom)]
             .into_iter().all(|(x,y)| alpha(x,y) < 8) && alpha(self.width/2, 10) > 247
     }
     fn icon(&self) -> HICON {
@@ -381,20 +385,14 @@ impl Painter {
 }
 pub fn tray_icon(dark: bool, muted: bool, size: i32) -> HICON {
     let Some(mut surface) = Surface::new(size, size) else { return null_mut() };
-    surface.draw(size as f32 / 20., |g| {
+    surface.draw(size as f32 / 16., |g| {
         let ink = if dark { rgb(0xEDF0F5) } else { rgb(0x14171F) };
-        let accent = if dark { rgb(0x5C89E6) } else { rgb(0x2B59C3) };
-        let dim = |color: u32| (color & 0x00FFFFFF) | 0x59000000;
-        for (bar, color) in [
-            (rect(4., 7., 4., 6.), ink),
-            (rect(8., 4., 4., 12.), accent),
-            (rect(12., 6., 4., 8.), ink),
-        ] {
-            g.rounded(bar, 1.4, if muted { dim(color) } else { color }, None);
+        let wave = if muted { (ink & 0x00FFFFFF) | 0x73000000 } else { ink };
+        for (x, half_height) in [(2., 1.), (5., 4.), (8., 6.5), (11., 3.), (14., 1.)] {
+            g.stroke(&[point(x, 8. - half_height), point(x, 8. + half_height)], 2., wave);
         }
         if muted {
-            g.stroke(&[point(2.8, 17.2), point(17.2, 2.8)], 1.8,
-                if dark { rgb(0xD96B5E) } else { rgb(0xB93829) });
+            g.stroke(&[point(1.5, 14.5), point(14.5, 1.5)], 2., ink);
         }
     });
     surface.icon()

@@ -63,6 +63,7 @@ const EDIT_ANIMATION_TIMER: usize = 5;
 const SLIDER_TIMER: usize = 7;
 const SLIDER_INTERVAL_MS: u32 = 16;
 const MOTION_TIMER: usize = 8;
+const TRAY_HOVER_MS: u64 = 400;
 const VOLUME_HOLD_MS: u64 = 1500;
 const TRAY_FALLBACK_SIZE: i32 = 48;
 const EDIT_WIGGLE: [f32; 13] = [0.,1.4,2.3,1.1,-1.2,-2.1,-0.8,0.9,1.35,0.55,-0.55,-0.5,0.];
@@ -128,7 +129,7 @@ fn render_check() -> i32 {
 
 fn render_language_check(test_label: &str, cancel_label: &str) -> i32 {
     let mut form = SettingsView { shortcut: Shortcut { key: 0x78, mods: 3 },
-        mute_shortcut: Shortcut { key: 0x4D, mods: 3 }, startup: false,
+        mute_shortcut: Shortcut { key: 0x4D, mods: 3 }, startup: false, tray_hover: true,
         capture: false, capture_mute: false, feedback: SHORTCUT_HINT, theme: Mode::System, language: Language::System };
     let devices = [Device { id: "sample".into(), name: tr("Динамики (Realtek(R) Audio)").into(), selected: true },
         Device { id: "sample-2".into(), name: tr("Динамики (Logitech PRO X Gaming Headset)").into(), selected: false }];
@@ -143,23 +144,32 @@ fn render_language_check(test_label: &str, cancel_label: &str) -> i32 {
         let Some(mut panel) = Surface::new(shell::WIDTH, model.height()) else { return 5 };
         let Some(mut settings_new) = Surface::new(shell::WIDTH, shell::HEIGHT) else { return 5 };
         let Some(mut toast) = Surface::new(ui::TOAST_WIDTH,ui::TOAST_HEIGHT) else { return 5 };
-        let Some(mut tray) = Surface::new(ui::TRAY_VOLUME_WIDTH,ui::TRAY_VOLUME_HEIGHT) else { return 5 };
+        for (volume, adjusting) in [(Some(Volume { level: 72, muted: false }), false),
+            (Some(Volume { level: 100, muted: false }), true), (Some(Volume { level: 72, muted: true }), false),
+            (None, false)] {
+            let name = &devices[1].name;
+            let width = ui::tray_width(name, volume);
+            let Some(mut tray) = Surface::new(width, ui::TRAY_HEIGHT) else { return 5 };
+            if !tray.draw(1., |g| ui::tray_popup(g, palette, name, volume, adjusting, width as f32))
+                || !tray.rounded_alpha_at(1) { return 23; }
+        }
         if !panel.draw(1., |g| output_ui::draw(g, palette, &model, None, None))
             || !settings_new.draw(1., |g| settings_ui::draw(g, palette, &form, None, None))
-            || !tray.draw(1., |g| ui::tray_volume(g, palette, Volume { level: 72, muted: false }, tr("Динамики"), ui::TRAY_VOLUME_WIDTH as f32))
             || !toast.draw(1., |g| ui::toast(g, palette, tr("Звук переключён"), tr("Динамики"))) {
             return 5;
         }
         if !panel.rounded_alpha() { return 20; }
         if !settings_new.rounded_alpha() { return 22; }
-        if !tray.rounded_alpha() { return 23; }
         if !toast.rounded_alpha() { return 24; }
         form.startup = true;
+        form.tray_hover = false;
     }
-    for (dark, muted, size) in [(true, false, 16), (true, true, 24), (false, false, 32), (false, true, 16)] {
-        let icon = gfx::tray_icon(dark, muted, size);
-        if icon.is_null() { return 5; }
-        unsafe { DestroyIcon(icon); }
+    for size in [16, 20, 24, 32, 48, 64] {
+        for (dark, muted) in [(true, false), (true, true), (false, false), (false, true)] {
+            let icon = gfx::tray_icon(dark, muted, size);
+            if icon.is_null() { return 5; }
+            unsafe { DestroyIcon(icon); }
+        }
     }
     let mixer_items = [profile_ui::MixerItem {
         key: "discord".into(), name: "Discord".into(), exe_path: None,
@@ -553,7 +563,7 @@ struct App {
     cycle: Vec<bool>, device_levels: Vec<Option<i32>>,
     edit_frame: usize, wheel_remainder: i32,
     window: Layer, toast: Layer, hint: Layer, notice: Option<Notice>, notice_since: u64, kind: WindowKind,
-    volume_popup: Layer, volume_anchor: Option<RECT>,
+    volume_popup: Layer, volume_anchor: Option<RECT>, pending_hover: Option<(RECT, u64)>,
     volume_scrolled: bool, hover_device: Option<String>, volume_hold_until: u64,
     motion_enabled: bool, motion_timer: bool,
     form: Option<SettingsView>, hover: Option<Action>, focus: Option<Action>, pressed: Option<Action>,
@@ -571,7 +581,7 @@ impl App {
             instance, host, taskbar_message: unsafe { RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()) },
             icon: null_mut(), tray_size: 0, tray_exists: false, tray_version4: false, dark: settings::dark(settings.theme), taskbar_dark: settings::taskbar_dark(),
             tray_muted: false, opened_from_menu: false, volume_popup: Layer::new(), volume_anchor: None,
-            volume_scrolled: false, hover_device: None, volume_hold_until: 0,
+            volume_scrolled: false, hover_device: None, volume_hold_until: 0, pending_hover: None,
             motion_enabled: motion::allowed(), motion_timer: false,
             settings, hotkey_id: 0, hotkey: None, mute_hotkey_id: 0, mute_hotkey: None, profiles: ProfileState::new(), audio: Audio::default(), devices: Vec::new(),
             accessibility: accessibility::Controls::default(),
@@ -835,7 +845,8 @@ impl App {
             Ok(true) => {
                 self.deactivate_profile();
                 if !from_tray { self.hide_volume_popup(); }
-                let tray_switch = from_tray && self.show_tray_switch(anchor, &device.name);
+                let tray_switch = from_tray && self.begin_tray_feedback(anchor, false);
+                if tray_switch { self.hover_device = Some(device.name.clone()); }
                 self.refresh_volume();
                 if !tray_switch || !self.volume_popup.shown {
                     self.notify(tr("Звук переключён"), &device.name);
@@ -911,13 +922,15 @@ impl App {
                 }
             }
         }
-        self.show_volume_popup(anchor);
+        self.begin_tray_feedback(anchor, true);
+        self.refresh_after_tray_audio();
     }
     fn tray_mute(&mut self, anchor: Option<RECT>) {
         if !self.finish_profile_preview() { return; }
         self.note_manual_change();
         let _ = self.audio.toggle_mute();
-        self.show_volume_popup(anchor);
+        self.begin_tray_feedback(anchor, false);
+        self.refresh_after_tray_audio();
     }
     fn refresh_after_tray_audio(&mut self) {
         self.refresh_volume();
@@ -947,6 +960,7 @@ impl App {
         unsafe { SetTimer(self.host, VOLUME_HOVER_TIMER, 125, None); }
     }
     fn clear_volume_anchor(&mut self) {
+        self.pending_hover = None;
         self.volume_anchor = None;
         self.volume_hold_until = 0;
         self.volume_scrolled = false;
@@ -954,66 +968,63 @@ impl App {
         unsafe { KillTimer(self.host, VOLUME_HOVER_TIMER); }
     }
     fn tray_hover(&mut self, anchor: Option<RECT>) {
-        if self.kind == WindowKind::Menu { return; }
-        let visible = self.volume_anchor.is_some() && self.volume_popup.shown
-            && !self.volume_popup.transition.as_ref().is_some_and(motion::Transition::closing);
-        if visible {
-            if let Some(bounds) = anchor {
-                if !self.volume_anchor.is_some_and(|current| same_rect(current, bounds)) {
-                    self.volume_anchor = Some(bounds);
-                    self.volume_hold_until = 0;
-                    self.volume_scrolled = false;
-                    self.hover_device = Some(self.current_device_name());
-                    if self.draw_volume_popup() { self.arm_volume_timer(); }
-                }
-            }
-            return;
+        if !self.settings.tray_hover || self.kind == WindowKind::Menu { return; }
+        let Some(bounds) = anchor.or_else(|| self.current_tray_rect()) else { return; };
+        if self.volume_anchor.is_some_and(|r| same_rect(r, bounds))
+            || self.pending_hover.is_some_and(|(r, _)| same_rect(r, bounds)) { return; }
+        self.hide_volume_popup();
+        // Keep pending hovers separate so audio notifications cannot reveal them early.
+        if unsafe { SetTimer(self.host, VOLUME_HOVER_TIMER, 50, None) } != 0 {
+            self.pending_hover = Some((bounds, motion::now().saturating_add(TRAY_HOVER_MS)));
         }
-        let Some(bounds) = anchor.or_else(|| self.current_tray_rect()).or(self.volume_anchor) else { return; };
-        self.volume_anchor = Some(bounds);
-        self.volume_hold_until = 0;
-        self.volume_scrolled = false;
-        self.hover_device = Some(self.current_device_name());
-        if self.draw_volume_popup() { self.arm_volume_timer(); }
     }
-    fn show_tray_switch(&mut self, anchor: Option<RECT>, name: &str) -> bool {
+    fn tray_timer(&mut self) {
+        let now = motion::now();
+        if let Some((bounds, due)) = self.pending_hover {
+            if !self.settings.tray_hover || !point_in_rect(cursor(), bounds) {
+                self.clear_volume_anchor();
+            } else if now >= due {
+                self.pending_hover = None;
+                self.volume_anchor = Some(bounds);
+                self.volume = self.audio.volume().ok();
+                if self.draw_volume_popup() { self.arm_volume_timer(); }
+            }
+        } else if let Some(bounds) = self.volume_anchor {
+            if now < self.volume_hold_until { return; }
+            if !self.settings.tray_hover || !point_in_rect(cursor(), bounds) {
+                self.hide_volume_popup();
+            } else if self.volume_scrolled {
+                self.volume_scrolled = false;
+                self.draw_volume_popup();
+            }
+        } else {
+            self.clear_volume_anchor();
+        }
+    }
+    fn begin_tray_feedback(&mut self, anchor: Option<RECT>, scrolling: bool) -> bool {
         if self.kind == WindowKind::Menu { return false; }
         let Some(bounds) = anchor.or_else(|| self.current_tray_rect()).or(self.volume_anchor) else { return false; };
+        self.pending_hover = None;
         self.volume_anchor = Some(bounds);
-        self.volume_scrolled = false;
-        self.hover_device = Some(name.into());
+        self.volume_scrolled = scrolling;
         self.volume_hold_until = motion::now().saturating_add(VOLUME_HOLD_MS);
         self.arm_volume_timer();
-        self.draw_volume_popup()
-    }
-    fn show_volume_popup(&mut self, anchor: Option<RECT>) {
-        self.volume_scrolled = true;
-        let bounds = anchor.or_else(|| self.current_tray_rect()).or(self.volume_anchor);
-        if let Some(bounds) = bounds {
-            self.volume_anchor = Some(bounds);
-            self.volume_hold_until = motion::now().saturating_add(VOLUME_HOLD_MS);
-            self.arm_volume_timer();
-        }
-        self.refresh_after_tray_audio();
+        true
     }
     fn hide_volume_popup(&mut self) {
-        if self.volume_anchor.is_some() || self.volume_popup.shown {
+        if self.pending_hover.is_some() || self.volume_anchor.is_some() || self.volume_popup.shown {
             self.clear_volume_anchor();
             self.volume_popup.dismiss(self.motion_enabled,1);
             self.wake_motion();
-        } else {
-            self.volume_hold_until = 0;
         }
     }
     fn draw_volume_popup(&mut self) -> bool {
         let Some(bounds) = self.volume_anchor else { return false; };
         let palette = self.palette();
-        let volume_name = self.volume_scrolled.then(|| self.current_device_name());
-        let (width, height) = if let Some(name) = volume_name.as_ref() {
-            (ui::tray_device_width(name), ui::TRAY_VOLUME_HEIGHT)
-        } else {
-            (ui::tray_device_width(self.hover_device.as_deref().unwrap_or("")), ui::TRAY_DEVICE_HEIGHT)
-        };
+        if self.hover_device.is_none() { self.hover_device = Some(self.current_device_name()); }
+        let name = self.hover_device.as_deref().unwrap_or_default();
+        let width = ui::tray_width(name, self.volume);
+        let height = ui::TRAY_HEIGHT;
         let center = POINT { x: (bounds.left + bounds.right) / 2, y: (bounds.top + bounds.bottom) / 2 };
         let (work, scale) = screen(center);
         let w = ceil_pixels(width as f32 * scale);
@@ -1026,22 +1037,9 @@ impl App {
             y: y.clamp(work.top, (work.bottom - h).max(work.top)),
         };
         self.volume_popup.prepare_passive(self.motion_enabled,1);
-        let painted = if self.volume_scrolled {
-            let Some(volume) = self.volume else {
-                self.volume_popup.hide();
-                self.clear_volume_anchor();
-                return false;
-            };
-            let name = volume_name.as_deref().unwrap_or("");
-            self.volume_popup.ensure(self.instance, true, tr("SoundSnap — громкость"))
-                && self.volume_popup.paint(position, width, height, scale,
-                    |g| ui::tray_volume(g, palette, volume, name, width as f32))
-        } else {
-            let name = self.hover_device.as_deref().unwrap_or("");
-            self.volume_popup.ensure(self.instance, true, tr("Устройство вывода"))
-                && self.volume_popup.paint(position, width, height, scale,
-                    |g| ui::tray_device(g, palette, name, width as f32))
-        };
+        let painted = self.volume_popup.ensure(self.instance, true, tr("SoundSnap — громкость"))
+            && self.volume_popup.paint(position, width, height, scale,
+                |g| ui::tray_popup(g, palette, name, self.volume, self.volume_scrolled, width as f32));
         if painted {
             self.volume_popup.reveal(true);
             self.wake_motion();
@@ -1103,6 +1101,7 @@ impl App {
                 self.opened_from_menu = from_menu;
                 self.form = Some(SettingsView { shortcut: self.settings.shortcut,
                     mute_shortcut: self.settings.mute_shortcut, startup: settings::launched_on_startup(),
+                    tray_hover: self.settings.tray_hover,
                     capture: false, capture_mute: false, feedback: SHORTCUT_HINT,
                     theme: self.settings.theme, language: self.settings.language });
             }
@@ -1404,6 +1403,16 @@ impl App {
                 self.refresh_volume();
                 self.draw_window();
             }
+            Action::TrayHover => {
+                let Some(form) = self.form.as_mut() else { return; };
+                form.tray_hover = !form.tray_hover;
+                if !self.persist_form() {
+                    if let Some(form) = self.form.as_mut() { form.tray_hover = self.settings.tray_hover; }
+                } else if !self.settings.tray_hover {
+                    self.hide_volume_popup();
+                }
+                self.draw_window();
+            }
             Action::Startup => {
                 let Some(form) = self.form.as_mut() else { return; };
                 let next = !form.startup;
@@ -1456,6 +1465,7 @@ impl App {
         let mut next = self.settings;
         next.theme = form.theme;
         next.language = form.language;
+        next.tray_hover = form.tray_hover;
         if !next.save() {
             self.form_error("Не удалось сохранить настройки.");
             return false;
@@ -1477,6 +1487,7 @@ impl App {
         next.mute_shortcut = mute;
         next.theme = form.theme;
         next.language = form.language;
+        next.tray_hover = form.tray_hover;
         if cycle != self.settings.shortcut || mute != self.settings.mute_shortcut {
             self.clear_hotkey();
             self.clear_mute_hotkey();
@@ -1779,6 +1790,7 @@ impl App {
                         self.pressed = None;
                         unsafe { if GetCapture() == self.window.hwnd { ReleaseCapture(); } }
                     }
+                    self.hover_device = None;
                     self.profile_endpoint_changed();
                     if self.kind == WindowKind::Popup {
                         self.refresh_devices();
@@ -1820,15 +1832,7 @@ impl App {
                         self.stop_device_animation();
                     }
                 }
-                WM_TIMER if wp == VOLUME_HOVER_TIMER => {
-                    if let Some(bounds) = self.volume_anchor {
-                        if !point_in_rect(cursor(), bounds) && motion::now() >= self.volume_hold_until {
-                            self.hide_volume_popup();
-                        }
-                    } else {
-                        self.clear_volume_anchor();
-                    }
-                }
+                WM_TIMER if wp == VOLUME_HOVER_TIMER => self.tray_timer(),
                 WM_TIMER if wp == TRAY_TIMER => {
                     if self.update_tray(NIM_ADD, true) { unsafe { KillTimer(self.host, TRAY_TIMER); } }
                 }

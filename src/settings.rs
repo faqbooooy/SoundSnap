@@ -15,6 +15,7 @@ pub struct Settings {
     pub mute_shortcut: Shortcut,
     pub theme: Mode,
     pub language: Language,
+    pub tray_hover: bool,
 }
 
 const CONTROL: i32 = 0x20000;
@@ -112,7 +113,7 @@ impl Settings {
     pub fn load() -> Self {
         let mut settings = Self { shortcut: Shortcut { key: 0x78, mods: 3 },
             mute_shortcut: Shortcut { key: 0x4D, mods: 3 },
-            theme: Mode::System, language: Language::System };
+            theme: Mode::System, language: Language::System, tray_hover: true };
         let Some(text) = runtime::read_settings() else { return settings };
         let read = |name: &str| json_int(&text, name);
         if let (Some(key @ 1..=254), Some(mods)) = (read("HotkeyKey"), read("HotkeyModifiers")) {
@@ -128,6 +129,7 @@ impl Settings {
             }
         }
         settings.theme = match read("ThemeMode") { Some(1) => Mode::Light, Some(2) => Mode::Dark, _ => Mode::System };
+        settings.tray_hover = read("TrayHover") != Some(0);
         settings.language = match read("LanguageMode") {
             Some(1) => Language::Russian, Some(2) => Language::English, _ => Language::System,
         };
@@ -142,8 +144,9 @@ impl Settings {
             | (if self.mute_shortcut.mods & 2 != 0 { CONTROL } else { 0 })
             | (if self.mute_shortcut.mods & 4 != 0 { SHIFT } else { 0 });
         runtime::write_settings(&format!(
-            "{{\n  \"HotkeyKey\": {},\n  \"HotkeyModifiers\": {},\n  \"MuteHotkeyKey\": {},\n  \"MuteHotkeyModifiers\": {},\n  \"ThemeMode\": {},\n  \"LanguageMode\": {}\n}}",
-            self.shortcut.key, mods, self.mute_shortcut.key, mute_mods, self.theme as u8, self.language as u8))
+            "{{\n  \"HotkeyKey\": {},\n  \"HotkeyModifiers\": {},\n  \"MuteHotkeyKey\": {},\n  \"MuteHotkeyModifiers\": {},\n  \"ThemeMode\": {},\n  \"LanguageMode\": {},\n  \"TrayHover\": {}\n}}",
+            self.shortcut.key, mods, self.mute_shortcut.key, mute_mods, self.theme as u8, self.language as u8,
+            u8::from(self.tray_hover)))
     }
 }
 

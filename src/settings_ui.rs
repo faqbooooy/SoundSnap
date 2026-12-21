@@ -7,7 +7,8 @@ const CYCLE: RectF = RectF { X: 14., Y: 72., Width: shell::CONTENT, Height: 38. 
 const MUTE: RectF = RectF { X: 14., Y: 118., Width: shell::CONTENT, Height: 38. };
 const THEME: RectF = RectF { X: 14., Y: 186., Width: shell::CONTENT, Height: 30. };
 const LANGUAGE: RectF = RectF { X: 14., Y: 240., Width: shell::CONTENT, Height: 30. };
-const STARTUP: RectF = RectF { X: 14., Y: 292., Width: shell::CONTENT, Height: 28. };
+const STARTUP: RectF = RectF { X: 14., Y: 280., Width: shell::CONTENT, Height: 28. };
+const TRAY_HOVER: RectF = RectF { Y: 314., ..STARTUP };
 
 fn segment_rect(segment: RectF, slot: usize) -> RectF {
     RectF { X: segment.X + slot as f32 * segment.Width / 3., Y: segment.Y,
@@ -25,6 +26,7 @@ pub fn controls(form: &SettingsView) -> Vec<(Action, RectF)> {
         controls.push((Action::Language(language), segment_rect(LANGUAGE, slot)));
     }
     controls.push((Action::Startup, STARTUP));
+    controls.push((Action::TrayHover, TRAY_HOVER));
     let _ = form;
     controls
 }
@@ -84,14 +86,19 @@ pub fn draw(g: &Painter, p: &Palette, form: &SettingsView, hover: Option<Action>
     let language_selected = match form.language { Language::System => 0, Language::Russian => 1, Language::English => 2 };
     draw_segment(g, p, LANGUAGE, &language_labels, language_selected, hover, focus, &language_actions);
 
-    g.rounded(STARTUP, 10., if hover == Some(Action::Startup) { p.hover } else { p.surface }, Some(p.card_edge));
-    let x = STARTUP.X + STARTUP.Width - 44.;
-    g.rounded(rect(x, STARTUP.Y + 4., 36., 20.), 10., if form.startup { p.success } else { p.volume_track }, None);
-    g.circle(rect(x + if form.startup { 18. } else { 2. }, STARTUP.Y + 6., 16., 16.), p.thumb);
-    g.text(tr("Запускать вместе с Windows"), rect(26., STARTUP.Y, STARTUP.Width - 64., STARTUP.Height), 11.5, true, 0, p.ink);
-    if focus == Some(Action::Startup) { g.rounded(STARTUP, 7., 0, Some(p.focus)); }
+    for (r, action, enabled, label) in [
+        (STARTUP, Action::Startup, form.startup, tr("Запускать вместе с Windows")),
+        (TRAY_HOVER, Action::TrayHover, form.tray_hover, tr("Подсказка при наведении в трее")),
+    ] {
+        let x = r.X + r.Width - 44.;
+        g.rounded(r, 10., if hover == Some(action) { p.hover } else { p.surface },
+            Some(if focus == Some(action) { p.focus } else { p.card_edge }));
+        g.rounded(rect(x, r.Y + 4., 36., 20.), 10., if enabled { p.success } else { p.volume_track }, None);
+        g.circle(rect(x + if enabled { 18. } else { 2. }, r.Y + 6., 16., 16.), p.thumb);
+        g.text(label, rect(r.X + 12., r.Y, r.Width - 64., r.Height), 11.5, true, 0, p.ink);
+    }
 
     if !form.feedback.is_empty() {
-        g.text(crate::locale::tr(form.feedback), RectF { X: 14., Y: 332., Width: shell::CONTENT, Height: 32. }, 11., false, 0, if form.feedback == "Изменения сохранены" { p.success } else { p.secondary_ink });
+        g.text(tr(form.feedback), RectF { X: 14., Y: 345., Width: shell::CONTENT, Height: 24. }, 11., false, 0, if form.feedback == "Изменения сохранены" { p.success } else { p.secondary_ink });
     }
 }
